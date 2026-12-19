@@ -1,0 +1,1 @@
+{"name":"conclave-mcp-port","version":"0.1.0","private":true,"type":"module","engines":{"node":">=24"},"scripts":{"test":"node --test test/*.test.mjs","start":"node src/server.ts","check":"tsc --noEmit"},"dependencies":{"@modelcontextprotocol/sdk":"1.32.3","zod":"4.3.6"},"devDependencies":{"@types/node":"24.10.1","typescript":"5.9.3"}}

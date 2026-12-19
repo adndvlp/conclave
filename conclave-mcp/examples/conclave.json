@@ -1,0 +1,7 @@
+{
+  "rounds": 3,
+  "members": [
+    {"id":"alpha","name":"Alpha","model":"YOUR_MODEL_A","endpoint":"https://YOUR_PROVIDER_A/v1/chat/completions","apiKeyEnv":"CONCLAVE_KEY_A"},
+    {"id":"beta","name":"Beta","model":"YOUR_MODEL_B","endpoint":"https://YOUR_PROVIDER_B/v1/chat/completions","apiKeyEnv":"CONCLAVE_KEY_B"}
+  ]
+}

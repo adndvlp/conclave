@@ -1,0 +1,31 @@
+export type ModelMessage = { role: "system" | "user" | "assistant"; content: string }
+export type Model = {
+  id: string
+  name: string
+  providerID: string
+  limit?: { context: number }
+  capabilities?: Record<string, boolean>
+}
+export type Participant = {
+  model: Model
+  complete(messages: ModelMessage[], options: { signal: AbortSignal; maxOutputTokens: number }): Promise<string>
+}
+
+export type SubTeamStatus = "working" | "done" | "blocked"
+
+export type SubTeam = {
+  id: string
+  name: string
+  focus: string
+  memberIDs: string[]
+  thread: string
+  rounds: number
+  status: SubTeamStatus
+  crossTeamMessages: CrossTeamMessage[]
+}
+
+export type CrossTeamMessage = {
+  fromTeam: string
+  message: string
+  globalRound: number
+}

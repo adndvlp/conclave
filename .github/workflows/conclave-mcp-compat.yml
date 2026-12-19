@@ -1,0 +1,58 @@
+name: Conclave MCP compatibility
+on:
+  push:
+    paths: ['conclave-mcp/**', '.github/workflows/conclave-mcp-compat.yml']
+  pull_request:
+    paths: ['conclave-mcp/**', '.github/workflows/conclave-mcp-compat.yml']
+  schedule:
+    - cron: '21 13 * * 2'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Additional published OpenCode v2 release tag
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: conclave-mcp
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v1.19.6, v2.6.4, candidate]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: conclave-mcp/package-lock.json
+      - run: npm ci
+      - run: npm run check && npm test
+      - name: Test the published Linux CLI
+        env:
+          VARIANT: ${{ matrix.version }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$VARIANT"
+          if [[ "$tag" == candidate ]]; then
+            tag="${INPUT_TAG:-$(gh api repos/anomalyco/opencode/releases/latest --jq .tag_name)}"
+            [[ "$tag" =~ ^v[2-9][0-9]*\.[0-9]+\.[0-9]+$ ]] || { echo "Unverified candidate format: $tag"; exit 1; }
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          curl --fail --location --silent --show-error --retry 2 \
+            "https://github.com/anomalyco/opencode/releases/download/$tag/opencode-linux-x64.tar.gz" \
+            -o "$dir/opencode.tgz"
+          tar -xzf "$dir/opencode.tgz" -C "$dir" opencode
+          node test/opencode-smoke.mjs "$dir/opencode"
