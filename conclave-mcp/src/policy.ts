@@ -3,11 +3,13 @@
  * Both waves use least-reserved actor first, then stable ID. No per-team ledgers. */
 import type { ModelMessage, Participant } from "./schema.ts"
 
-export type ErrorCode = "INVALID_CONFIG" | "INVALID_INPUT" | "BUSY" | "CANCELLED" | "DEADLINE" |
-  "BUDGET_EXHAUSTED" | "PROVIDER_TIMEOUT" | "PROVIDER_AUTH" | "PROVIDER_RATE_LIMIT" |
-  "PROVIDER_UNAVAILABLE" | "PROVIDER_HTTP" | "PROVIDER_NETWORK" | "PROVIDER_PROTOCOL" |
-  "RESPONSE_LIMIT" | "CONTEXT_LIMIT" | "PROVIDER_FAILED" | "INVALID_SIGNAL" |
-  "NO_QUORUM" | "PROVIDERS_FAILED" | "INTERNAL"
+export const ERROR_CODES = [
+  "INVALID_CONFIG", "INVALID_INPUT", "BUSY", "CANCELLED", "DEADLINE",
+  "BUDGET_EXHAUSTED", "PROVIDER_TIMEOUT", "PROVIDER_AUTH", "PROVIDER_RATE_LIMIT", "PROVIDER_UNAVAILABLE",
+  "PROVIDER_HTTP", "PROVIDER_NETWORK", "PROVIDER_PROTOCOL", "RESPONSE_LIMIT", "CONTEXT_LIMIT",
+  "PROVIDER_FAILED", "INVALID_SIGNAL", "NO_QUORUM", "PROVIDERS_FAILED", "INTERNAL",
+] as const
+export type ErrorCode = (typeof ERROR_CODES)[number]
 
 export class Fault extends Error {
   readonly code: ErrorCode
@@ -46,7 +48,7 @@ function setting(n:number|undefined, fallback:number, min:number, max:number):nu
   return n
 }
 export type Phase = "debate" | "formation" | "local" | "global"
-export type PolicyEvent = {requestId:string; phase?:Phase; round?:number; type:"phase_started"|"round_finished"|"vote_rejected"|"request_started"|"provider_started"|"provider_finished"|"provider_failed"|"budget_exhausted"|"request_cancelled"|"request_finished"; offsetMs:number; attempt?:number; code?:ErrorCode}
+export type PolicyEvent = {requestId:string; phase?:Phase; round?:number; type:"phase_started"|"round_finished"|"vote_rejected"|"request_started"|"provider_started"|"provider_finished"|"provider_failed"|"budget_exhausted"|"request_cancelled"|"request_finished"; offsetMs:number; attempt?:number; code?:ErrorCode; participantId?:string}
 type Hooks = { now?:()=>number; random?:()=>number; event?:(e:PolicyEvent)=>void }
 type Job = {p:Participant; messages:ModelMessage[]; tokens:number; resolve:(s:string)=>void; reject:(e:Fault)=>void}
 type Reserved = {job:Job; attempt:number}
@@ -107,8 +109,8 @@ export class RequestScope {
     this.#timer.unref()
     this.#emit("request_started")
   }
-  #emit(type:PolicyEvent["type"],attempt?:number,code?:ErrorCode){
-    try { this.#event?.({type,requestId:this.requestId,phase:this.#phase,round:this.#round,offsetMs:Math.max(0,this.#now()-this.startedAt),attempt,code}) } catch { /* diagnostics are optional */ }
+  #emit(type:PolicyEvent["type"],attempt?:number,code?:ErrorCode,participantId?:string){
+    try { this.#event?.({type,requestId:this.requestId,phase:this.#phase,round:this.#round,offsetMs:Math.max(0,this.#now()-this.startedAt),attempt,code,participantId}) } catch { /* diagnostics are optional */ }
   }
   phaseStarted(phase:Phase,round:number){
     this.check();this.#phase=phase;this.#round=round;this.#emit("phase_started")
@@ -190,7 +192,7 @@ export class RequestScope {
     this.#peak=Math.max(this.#peak,++this.#active)
     this.#attempts++
     if(this.#phase)this.#phaseCounts[this.#phase]=(this.#phaseCounts[this.#phase]??0)+1
-    this.#emit("provider_started",attempt)
+    this.#emit("provider_started",attempt,undefined,job.p.model.id)
     try{
       const text=await job.p.complete(job.messages,{signal,maxOutputTokens:job.tokens,
         onBytes:n=>{if(Number.isSafeInteger(n)&&n>=0)this.#providerBytes+=n},
@@ -205,13 +207,13 @@ export class RequestScope {
       if(text.length>8000||utf8Bytes(text)>16000)throw new Fault("RESPONSE_LIMIT")
       if(!text.isWellFormed()||!text.trim())throw new Fault("PROVIDER_PROTOCOL")
       this.#textBytes+=utf8Bytes(text)
-      this.#emit("provider_finished",attempt)
+      this.#emit("provider_finished",attempt,undefined,job.p.model.id)
       return {text}
     }catch(err){
       let fault=err instanceof Fault?err:new Fault("PROVIDER_FAILED")
       if(limit.signal.aborted||this.#now()>=timeoutAt) fault=new Fault("PROVIDER_TIMEOUT")
       try{this.check()}catch(e){fault=new Fault(failureCode(e))}
-      this.#emit("provider_failed",attempt,fault.code)
+      this.#emit("provider_failed",attempt,fault.code,job.p.model.id)
       return {failure:fault}
     }finally{clearTimeout(timeout);this.#active--}
   }

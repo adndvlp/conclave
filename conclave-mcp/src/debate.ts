@@ -4,9 +4,9 @@ import { coordinateTeams } from "./engine/subteams.ts"
 import type { SubTeam } from "./schema.ts"
 import type { ModelMessage, Participant } from "./schema.ts"
 
-import { Fault, RequestScope, failureCode, truncateUtf8, utf8Bytes } from "./policy.ts"
+import { Fault, RequestScope, failureCode, utf8Bytes } from "./policy.ts"
 import type { ErrorCode } from "./policy.ts"
-import { addHistory, prompt, TRANSCRIPT_LIMIT } from "./prompts.ts"
+import { prompt, transcriptTracker } from "./prompts.ts"
 export { buildThreadForModel } from "./prompts.ts"
 export type ParticipantResult = {
   participant: Participant
@@ -99,6 +99,7 @@ export type DebateResult = {
   converged: boolean
   rounds: number
   extensions: number
+  transcriptTruncated: boolean
   thread: string
 }
 
@@ -148,11 +149,12 @@ export async function runDebate(
   validateParticipants(participants)
   const team = [...participants].sort((a,b)=>compareId(a.model.id,b.model.id))
   const roster = team.map(p=>p.model)
-  let thread = addHistory("",initialThread)
+  const history = transcriptTracker()
+  let thread = history.append("",initialThread)
   let extensions = 0
   let rounds = 0
   let dynamicMax = maxRounds
-  let responses = 0
+  let usableTurns = 0
   let proposals: Proposal[] = []
   let result = resolveRound(roster, proposals, [], 0, false)
   const failures: DebateResult["failures"] = []
@@ -181,9 +183,9 @@ export async function runDebate(
     for (const r of results) {
       const {id,name} = r.participant.model
       const failed = r.error !== undefined
-      if (!failed) responses++
       const ballot = !failed ? readBallot(r.text,round,id,roster,visible) : null
-      if(!ballot){
+      if(ballot) usableTurns++
+      else {
         const code=r.error??"INVALID_SIGNAL"
         failures.push({participantId:id,round,code})
         scope.rejected(code)
@@ -192,7 +194,7 @@ export async function runDebate(
       turns.push({actorId:id, signal:ballot, error:r.error})
       const label = ballot?.type ?? r.error ?? "INVALID_SIGNAL"
       progress.push({model:name,signal:label,text:r.text})
-      thread = addHistory(thread,failed ? `\n[${name} ERROR:${r.error}] (skipped this round)\n` : `\n[${name}]: ${r.text}\n`)
+      thread = history.append(thread,failed ? `\n[${name} ERROR:${r.error}] (skipped this round)\n` : `\n[${name}]: ${r.text}\n`)
     }
     result = resolveRound(roster, visible, turns, round, round >= minRounds && !scope.exhausted)
     proposals = result.proposals
@@ -206,13 +208,13 @@ export async function runDebate(
       extensions++
     }
   }
-  const coverage: Coverage = scope.exhausted ? "partial" : responses === 0 ? "failed" : failures.length ? "partial" : "complete"
+  const coverage: Coverage = scope.exhausted ? "partial" : usableTurns === 0 ? "failed" : failures.length ? "partial" : "complete"
   const stopReason: StopReason = scope.exhausted ? "budget_exhausted" : result.decision === "consensus" ? "quorum" : coverage === "failed" ? "failed" :
     result.recommendation ? "round_limit" : "no_eligible"
   return { decision: result.decision, coverage, stopReason, recommendation: result.recommendation, tied: result.tied,
     proposals, ballots, considerations, failures, implementer: team.find(p=>p.model.id===result.recommendation?.participantId) ?? null,
     orderedParticipants: result.orderedIds.map(id=>team.find(p=>p.model.id===id)!), converged: result.decision==="consensus",
-    thread:truncateUtf8(thread,TRANSCRIPT_LIMIT), rounds, extensions }
+    ...history.finish(thread), rounds, extensions }
 
 }
 

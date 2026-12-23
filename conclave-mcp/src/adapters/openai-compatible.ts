@@ -8,6 +8,17 @@ import { postJson } from "./http-json.ts"
 const record = (v: unknown): v is Record<string,unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
 const count = (v: unknown):number|undefined => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 1_000_000_000 ? v : undefined
 
+// Block a direct echo of this adapter's bearer before it enters a transcript
+// or another participant's prompt. For short local placeholders, match whole
+// tokens, not arbitrary syllables of innocent words. This is not general DLP.
+function echoesCredential(text:string,key:string) {
+  if(key.length>=8) return text.includes(key)
+  const word = (v:string|undefined) => v!==undefined && /[A-Za-z0-9_]/.test(v)
+  for(let i=text.indexOf(key);i!==-1;i=text.indexOf(key,i+1))
+    if(!word(text[i-1]) && !word(text[i+key.length])) return true
+  return false
+}
+
 export function createParticipant(m: MemberConfig, lookupSecret: (name:string)=>string|undefined, grants?: SecretOrigins): Participant {
   const dest = destination(m.endpoint,m.allowPrivateNetwork)
   // Only the validated reference from this member may be read, never the whole environment.
@@ -35,6 +46,7 @@ export function createParticipant(m: MemberConfig, lookupSecret: (name:string)=>
       const text = message.content
       if (typeof text !== "string" || !text.trim() || !text.isWellFormed()) throw new Fault("PROVIDER_PROTOCOL")
       if (text.length > 8000 || Buffer.byteLength(text, "utf8") > 16_000) throw new Fault("RESPONSE_LIMIT")
+      if (key && echoesCredential(text,key)) throw new Fault("PROVIDER_PROTOCOL")
       if (record(data.usage)) {
         const inputTokens = count(data.usage.prompt_tokens), outputTokens = count(data.usage.completion_tokens)
         if (inputTokens !== undefined || outputTokens !== undefined) onUsage?.({inputTokens,outputTokens})

@@ -1,6 +1,6 @@
-import { RequestScope, truncateUtf8 } from "../policy.ts"
+import { RequestScope } from "../policy.ts"
 import type { ErrorCode } from "../policy.ts"
-import { addHistory, prompt, TRANSCRIPT_LIMIT } from "../prompts.ts"
+import { prompt, transcriptTracker } from "../prompts.ts"
 import { compareId, readBallot, resolveRound } from "../domain/ballot.ts"
 import type { BallotRound, Candidate, Coverage, Decision, Proposal, StopReason, Turn } from "../domain/ballot.ts"
 import { formTeams, readFormation, readGlobal, synthesisSnapshot } from "../domain/teams.ts"
@@ -26,7 +26,8 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
   const members=[...args.participants].sort((a,b)=>compareId(a.model.id,b.model.id))
   const roster=members.map(p=>p.model), byId=new Map(members.map(p=>[p.model.id,p]))
   const failures:Failure[]=[], localBallots:(BallotRound & {teamId:string})[]=[], globalBallots:GlobalRound[]=[]
-  let responses=0, thread=addHistory("",initialThread)
+  const history = transcriptTracker()
+  let usableTurns=0, thread=history.append("",initialThread)
   const formationVotes=new Map<string,Break>()
   const invoke=async(p:Participant,phase:Failure["phase"],instructions:string,data:object,round:number)=>{
     scope.check()
@@ -35,7 +36,9 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
       {round,scope,maxOutputTokens:phase==="formation"?384:phase==="global"?512:1024,onChunk:onParticipantChunk?(name,text)=>onParticipantChunk(name,text,round):undefined})
   }
   function record(r:ParticipantResult,phase:Failure["phase"],round:number,valid:boolean,teamId?:string){
-    if(r.error===undefined) responses++
+    // A real split preserves validated team assignments as useful intermediate
+    // work. A rejected formation never upgrades the effective flat decision below.
+    if(r.error===undefined && valid) usableTurns++
     if(r.error!==undefined||!valid){
       const code=r.error??"INVALID_SIGNAL"
       failures.push({phase,round,teamId,participantId:r.participant.model.id,code})
@@ -53,15 +56,17 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
     const b=usable(r)?readFormation(r.text,roster):null
     record(r,"formation",0,!!b)
     if(b?.type==="BREAK")formationVotes.set(r.participant.model.id,b)
-    thread=addHistory(thread,`\n[FORMATION][${r.participant.model.id}]: ${shown(r)}\n`)
+    thread=history.append(thread,`\n[FORMATION][${r.participant.model.id}]: ${shown(r)}\n`)
   }
   scope.roundFinished()
+  const formationBallot = { round:0, electorate:roster.map(m=>m.id), quorum:Math.floor(roster.length/2)+1,
+    votes:[...formationVotes].map(([actorId,b])=>({actorId,team:b.team})) }
   const plan=formTeams(roster,formationVotes,maxSubTeams)
   if(!plan.ok){
-    thread=addHistory(thread,`\n[FALLBACK: ${plan.reason}]\n`)
+    thread=history.append(thread,`\n[FALLBACK: ${plan.reason}]\n`)
     const result=await flat(members,task,thread,maxRounds,minRounds,1,1,undefined,onParticipantChunk,scope.signal,scope,args.context)
     const coverage:Coverage=result.coverage==="failed"?"failed":failures.length?"partial":result.coverage
-    return {...result, requestedMode:"subteams" as const,effectiveMode:"debate" as const,fallbackReason:plan.reason,coverage,
+    return {...result, formationBallot, transcriptTruncated:result.transcriptTruncated||history.truncated, requestedMode:"subteams" as const,effectiveMode:"debate" as const,fallbackReason:plan.reason,coverage,
       failures:[...failures,...result.failures.map(f=>({...f,phase:"debate" as const}))],globalRounds:0,subTeams:[],subTeamImplementers:[],uncoveredTeams:[],localBallots,globalBallots}
   }
   const teams:Local[]=plan.teams.map(t=>({...t,members:t.memberIDs.map(id=>byId.get(id)!),status:"working",rounds:0,
@@ -94,7 +99,7 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
         if(s?.type==="CHALLENGE"||s?.type==="QUESTION")t.issues.push({id:`${m.id}:${round}:issue`,actorId:m.id,kind:s.type,text:s.reason})
         turns.push({actorId:m.id,signal:s,error:r.error})
         t.progress.push({model:m.name,text:shown(r),signal:s?.type??"INVALID_OR_FAILED"})
-        t.thread=addHistory(t.thread,`\n[${m.id}]: ${shown(r)}\n`)
+        t.thread=history.append(t.thread,`\n[${m.id}]: ${shown(r)}\n`)
       }
       const res=resolveRound(t.members.map(p=>p.model),t.proposals,turns,t.rounds,t.rounds>=minRounds&&!scope.exhausted)
       t.proposals=res.proposals; t.candidate=res.recommendation; t.ballots.push(res.ballots)
@@ -138,7 +143,7 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
       const allowed=observerPass || (!!s&&(s.type==="BROADCAST"||rep))
       record(r,"global",g,allowed,t.id)
       t.progress.push({model:p.model.name,signal:allowed?(s?.type??"PASS"):"INVALID_OR_FAILED",text:shown(r)})
-      thread=addHistory(thread,`\n[GLOBAL:${g}][${t.id}][${p.model.id}]: ${shown(r)}\n`)
+      thread=history.append(thread,`\n[GLOBAL:${g}][${t.id}][${p.model.id}]: ${shown(r)}\n`)
       if(!allowed||!s)continue
       if(rep)eligible.push(t)
       if(s.type==="BROADCAST"){
@@ -178,12 +183,12 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
   const subTeamImplementers=teams.filter(t=>t.candidate?.confidence==="quorum"&&t.status==="done").map(t=>({
     subTeamId:t.id,subTeamName:t.name,focus:t.focus,thread:t.thread,memberIDs:t.memberIDs,implementer:byId.get(t.candidate!.participantId)!}))
   const decision:Decision=consensus?"consensus":candidate?"best_effort":"none"
-  const coverage:Coverage=scope.exhausted?"partial":responses===0?"failed":failures.length||uncoveredTeams.length?"partial":"complete"
+  const coverage:Coverage=scope.exhausted?"partial":usableTurns===0?"failed":failures.length||uncoveredTeams.length?"partial":"complete"
   const stopReason:StopReason=scope.exhausted?"budget_exhausted":consensus?"quorum":coverage==="failed"?"failed":candidate?"round_limit":"no_eligible"
-  return {requestedMode:"subteams" as const,effectiveMode:"subteams" as const,fallbackReason:null,
+  return {formationBallot,requestedMode:"subteams" as const,effectiveMode:"subteams" as const,fallbackReason:null,
     decision,coverage,stopReason,recommendation:candidate,implementer:candidate?byId.get(candidate.participantId)!:null,
     orderedParticipants:eligible.map(t=>byId.get(t.candidate!.participantId)!),converged:consensus,rounds:cycle,
     globalRounds:globalBallots.length,subTeamImplementers,uncoveredTeams,localBallots,globalBallots,failures,
     subTeams:teams.map(({members,proposals,progress,ballots,issues,candidate,...rest})=>rest),
-    thread:truncateUtf8(thread+teams.map(t=>`\n=== ${t.name} ===\n${t.thread}`).join(""),TRANSCRIPT_LIMIT)}
+    ...history.finish(thread+teams.map(t=>`\n=== ${t.name} ===\n${t.thread}`).join(""))}
 }

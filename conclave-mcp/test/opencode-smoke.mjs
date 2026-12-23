@@ -4,122 +4,206 @@ import { createServer } from "node:http"
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 
-const executable = resolve(process.argv[2])
-const cwd = await mkdtemp(join(tmpdir(), "conclave-opencode-"))
-const env = { ...process.env, HOME: cwd, XDG_CONFIG_HOME: join(cwd, "cfg"), XDG_DATA_HOME: join(cwd, "data"),
-  XDG_STATE_HOME: join(cwd, "state"), XDG_CACHE_HOME: join(cwd, "cache"), OPENCODE_DISABLE_AUTOUPDATE: "true",
-  CONCLAVE_TEST_KEY: "fixture-not-a-real-key", OPENCODE_PERMISSION: JSON.stringify({ "*": "deny", "conclave*": "allow", "execute": "allow" }) }
-delete env.OPENCODE_CONFIG
-delete env.OPENCODE_CONFIG_CONTENT
-const cli = (...args) => promisify(execFile)(executable, args, { cwd, env, timeout: 35_000, maxBuffer: 2_000_000 })
-const { stdout: version } = await cli("--version")
-const v2 = /(?:^|\s)v?2\./.test(version)
-const endpoint = (relative) => fileURLToPath(new URL(relative, import.meta.url))
-const counters = { alpha: 0, beta: 0, controller: 0 }
-let seenTool = ""
-let gotRecommendation = false
+const contracts = ["deliberate", "deliberate_v2"]
+const record = v => v !== null && typeof v === "object" && !Array.isArray(v)
+const plan = (contract, actor) => actor === "alpha" ? `write the deterministic ${contract} fixture` : `document the ${contract} fixture`
 
-const fake = createServer(async (req, res) => {
-  const chunks = []
-  for await (const chunk of req) chunks.push(chunk)
-  if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
-    res.writeHead(404).end(); return
+export function hostMajor(version) {
+  const match = /^(?:opencode\s+)?v?([12])\.\d+\.\d+(?:[-+][\w.+-]+)?$/i.exec(version.trim())
+  if (!match) throw Error("Unsupported OpenCode version; not treating it as a v1 handshake.")
+  return Number(match[1])
+}
+
+function oneText(blocks) {
+  assert.ok(Array.isArray(blocks) && blocks.length === 1 && blocks[0]?.type === "text" &&
+    typeof blocks[0].text === "string", "Expected a single host text block")
+  return blocks[0].text
+}
+// Accept known transport projections only. Do not search prose, task messages,
+// past tool calls, the transcript, or arbitrary nested objects for a success key.
+export function hostProjection(content) {
+  if (Array.isArray(content)) content = oneText(content)
+  if (typeof content === "string") content = JSON.parse(content)
+  assert.ok(record(content), "Expected a JSON object in the matching tool response")
+  assert.notEqual(content.isError,true)
+  if (Object.hasOwn(content,"structuredContent") || Object.hasOwn(content,"content")) {
+    const text = Object.hasOwn(content,"content") ? JSON.parse(oneText(content.content)) : undefined
+    const structured = content.structuredContent
+    if (structured !== undefined) assert.ok(record(structured))
+    if (text !== undefined && structured !== undefined) assert.deepEqual(text, structured, "MCP text and structured projections differ")
+    return {value: structured ?? text, view: structured === undefined ? "text block" : text === undefined ? "structured" : "matching text+structured"}
   }
-  const data = JSON.parse(Buffer.concat(chunks))
-  const id = "chatcmpl-fixture"
-  const created = 1
+  return {value: content, view: "host JSON"}
+}
+
+export function verifyFixture(replies, callId, contract) {
+  assert.ok(contracts.includes(contract))
+  const matching = replies.filter(m => m.role === "tool" && m.tool_call_id === callId)
+  assert.equal(matching.length, 1, "Expected exactly one result for this controller tool call")
+  const {value, view} = hostProjection(matching[0].content)
+  assert.equal(value.converged, true)
+  const proposal = plan(contract,"alpha")
+  if (contract === "deliberate") {
+    assert.deepEqual(Object.keys(value).sort(), ["converged","mode","recommended","rounds","subteams","transcript"])
+    assert.deepEqual([value.mode,value.recommended,value.rounds,value.subteams], ["debate","Alpha",2,[]])
+    // Legacy has no structured proposal field. Verify the actual attributed
+    // proposal and both ratifications rather than claiming v2 fields exist.
+    const lines = value.transcript.split("\n").filter(Boolean)
+    assert.deepEqual(lines, [`[Alpha]: PROPOSE:${proposal}`,`[Beta]: PROPOSE:${plan(contract,"beta")}`,
+      "[Alpha]: LEAD:tested","[Beta]: SUPPORT:Alpha:evidence"])
+  } else {
+    assert.deepEqual([value.schemaVersion,value.requestedMode,value.effectiveMode,value.coverage,value.decision,value.stopReason],
+      [2,"debate","debate","complete","consensus","quorum"])
+    assert.ok(typeof value.requestId==="string" && value.requestId.length>0)
+    const r=value.recommendation
+    assert.deepEqual([r?.participantId,r?.displayName,r?.proposalId,r?.proposal,r?.confidence],["alpha","Alpha","alpha:1:1",proposal,"quorum"])
+    assert.equal(value.rounds.run,2)
+    assert.equal(value.budget.calls,4)
+    assert.equal(value.error,null)
+    assert.deepEqual(value.failures,[])
+    const final=value.ballots.at(-1)
+    assert.deepEqual([final.phase,final.round,final.quorum,final.eligible],["debate",2,2,["alpha","beta"]])
+    assert.deepEqual(final.votes,[
+      {actorId:"alpha",kind:"own",proposalId:"alpha:1:1"},
+      {actorId:"beta",kind:"external",proposalId:"alpha:1:1"},
+    ])
+  }
+  return view
+}
+
+function fixtureState(contract) {
+  return {contract,task:`Independent synthetic ${contract} compatibility fixture.`,callId:`call_smoke_${contract}`,
+    alpha:0,beta:0,invocations:0,observed:false,view:"",error:null}
+}
+
+function reply(data, res, state) {
+  const id="chatcmpl-fixture", created=1
   if (data.model === "alpha" || data.model === "beta") {
-    const count = ++counters[data.model]
-    const content = count === 1 ? "PROPOSE:write a deterministic test" : data.model === "alpha" ? "LEAD:tested" : "SUPPORT:Alpha:evidence"
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-      id, created, object: "chat.completion", model: data.model, choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+    const actor=data.model, count=++state[actor]
+    assert.ok(count<=2, "Unexpected extra model call")
+    assert.deepEqual(data.messages.map(m=>m.role),["system","user"])
+    assert.equal(JSON.parse(data.messages[1].content).task,state.task)
+    assert.equal(data.tools,undefined)
+    const content=count===1 ? "PROPOSE:"+plan(state.contract,actor) : actor==="alpha" ? "LEAD:tested" : "SUPPORT:Alpha:evidence"
+    res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({
+      id,created,object:"chat.completion",model:actor,choices:[{index:0,message:{role:"assistant",content},finish_reason:"stop"}],
     }))
     return
   }
-  counters.controller++
-    
-  const tool = data.tools?.map((t) => t.function?.name).find((n) => n === "execute")
-  let delta, finish
-  if (!seenTool && tool) {
-    seenTool = tool
-    finish = "tool_calls"
-    delta = { role: "assistant", tool_calls: [{ index: 0, id: "call_conclave", type: "function", function: { name: tool, arguments: JSON.stringify({ code: 'return await tools.conclave.deliberate({task: "design a test-only fixture"});' }) } }] }
+  assert.equal(data.model,"controller")
+  const tool=data.tools?.find(t=>t.function?.name==="execute")
+  let delta, finish="stop"
+  if (state.invocations === 0 && tool) {
+    state.invocations++
+    finish="tool_calls"
+    const code=`return await tools.conclave.${state.contract}(${JSON.stringify({task:state.task})});`
+    delta={role:"assistant",tool_calls:[{index:0,id:state.callId,type:"function",function:{name:"execute",arguments:JSON.stringify({code})}}]}
+  } else if (data.messages.some(m=>m.role==="tool" && m.tool_call_id===state.callId)) {
+    state.view=verifyFixture(data.messages,state.callId,state.contract)
+    state.observed=true
+    delta={role:"assistant",content:"CONCLAVE_SMOKE_EXACT_OK"}
   } else {
-    gotRecommendation ||= data.messages.some((m) => m.role === "tool" && JSON.stringify(m.content).includes('recommended'))
-    finish = "stop"
-    delta = { role: "assistant", content: gotRecommendation ? "CONCLAVE_SMOKE_OK" : "CONCLAVE_SMOKE_NO_RESULT" }
+    // Host may make unrelated calls for titles, etc.; never count them as evidence.
+    delta={role:"assistant",content:"Synthetic controller"}
   }
-  const chunk = (d, f) => ({ id, created, model: "controller", object: "chat.completion.chunk", choices: [{ index: 0, delta: d, finish_reason: f }] })
-  res.writeHead(200, { "Content-Type": "text/event-stream" }).end([
-    chunk(delta, null), chunk({}, finish),
-  ].map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n")
-})
-await new Promise((done) => fake.listen(0, "127.0.0.1", done))
-const baseURL = `http://127.0.0.1:${fake.address().port}/v1`
-const config = JSON.parse(await readFile(endpoint(v2 ? "../examples/opencode-v2.json" : "../examples/opencode-v1.json"), "utf8"))
-const local = v2 ? config.mcp.servers.conclave : config.mcp.conclave
-if (v2) local.codemode = true
-local.command = [process.execPath, endpoint("../src/server.ts")]
-local.environment.CONCLAVE_CONFIG = join(cwd, "team.json")
-const models = { controller: { name: "Controller", tool_call: true } }
-if (v2) config.providers = { fixture: { name: "Fixture", env: ["CONCLAVE_TEST_KEY"], package: "@opencode/ai/providers/openai-compatible", settings: { baseURL }, models } }
+  const chunk=(d,f)=>({id,created,model:"controller",object:"chat.completion.chunk",choices:[{index:0,delta:d,finish_reason:f}]})
+  res.writeHead(200,{"Content-Type":"text/event-stream"}).end(
+    [chunk(delta,null),chunk({},finish)].map(c=>"data: "+JSON.stringify(c)+"\n\n").join("")+"data: [DONE]\n\n")
+}
 
-delete config.$schema
-await mkdir(join(cwd, "cfg"), { recursive: true })
-await writeFile(join(cwd, "opencode.json"), JSON.stringify(config))
-await writeFile(local.environment.CONCLAVE_CONFIG, JSON.stringify({ members: ["alpha", "beta"].map((model) => ({
-  id: model, name: model === "alpha" ? "Alpha" : "Beta", model, endpoint: baseURL + "/chat/completions",
-})) }))
-let host
-try {
-  let connection = []
-  if (v2) {
-    host = spawn(executable, ["serve", "--hostname", "127.0.0.1", "--port", "0"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] })
-    let output = ""
-    const address = await new Promise((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("OpenCode v2 did not start")), 10000)
-      host.once("error", (err) => { clearTimeout(timer); fail(err) })
-      host.stdout.on("data", (data) => {
-        output += data
-        const url = /server listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]
-        const key = /server password (\S+)/.exec(output)?.[1]
-        if (url && key) { clearTimeout(timer); env.OPENCODE_PASSWORD = key; ok(url) }
+async function smoke(executable,selection) {
+  assert.ok(selection==="both" || contracts.includes(selection), "Use both, deliberate or deliberate_v2")
+  const cwd=await mkdtemp(join(tmpdir(),"conclave-opencode-"))
+  // Never supply operator API/CI tokens, NODE_OPTIONS, user profiles or a real project to the host.
+  const env={PATH:process.env.PATH,HOME:cwd,USERPROFILE:cwd,TMPDIR:cwd,TMP:cwd,TEMP:cwd,
+    XDG_CONFIG_HOME:join(cwd,"cfg"),XDG_DATA_HOME:join(cwd,"data"),XDG_STATE_HOME:join(cwd,"state"),XDG_CACHE_HOME:join(cwd,"cache"),
+    OPENCODE_DISABLE_AUTOUPDATE:"true",CONCLAVE_TEST_KEY:"synthetic-fixture-only",
+    OPENCODE_PERMISSION:JSON.stringify({"*":"deny","conclave*":"allow",execute:"allow"})}
+  if(process.platform==="win32") for(const key of ["SystemRoot","ComSpec","PATHEXT"]) if(process.env[key])env[key]=process.env[key]
+  const cli=async(...args)=>{
+    try{return await promisify(execFile)(executable,args,{cwd,env,timeout:35000,maxBuffer:2000000})}
+    catch(e){throw Error(`Local OpenCode ${args[0]} failed (code ${e.code??"unknown"}); host output withheld.`)}
+  }
+  const endpoint=relative=>fileURLToPath(new URL(relative,import.meta.url))
+  let host,fake,state
+  try {
+    const version=(await cli("--version")).stdout.trim(),major=hostMajor(version)
+    if(major===2){
+      fake=createServer(async(req,res)=>{
+        try{
+          if(req.method!=="POST" || req.url!=="/v1/chat/completions"){res.writeHead(404).end();return}
+          const chunks=[];let length=0
+          for await(const c of req){length+=c.length;assert.ok(length<=1024*1024);chunks.push(c)}
+          assert.ok(state,"Controller invoked before an explicit fixture")
+          reply(JSON.parse(Buffer.concat(chunks)),res,state)
+        }catch(e){if(state)state.error??=e;res.writeHead(400).end("Invalid synthetic request")}
       })
-      host.once("exit", () => { clearTimeout(timer); fail(new Error("OpenCode v2 exited before startup")) })
-    })
-    connection = ["--server", address]
-    let listing = ""
-    for (let i = 0; i < 15; i++) {
-      listing = (await cli("mcp", "list", ...connection)).stdout
-      if (/conclave\s+connected/.test(listing)) break
-      await new Promise((done) => setTimeout(done, 300))
+      await new Promise((ok,fail)=>fake.once("error",fail).listen(0,"127.0.0.1",ok))
     }
-    assert.match(listing, /conclave\s+connected/)
+    const base=major===2?`http://127.0.0.1:${fake.address().port}/v1`:"http://127.0.0.1:1/v1"
+    const config=JSON.parse(await readFile(endpoint(`../examples/opencode-v${major}.json`),"utf8"))
+    const local=major===2?config.mcp.servers.conclave:config.mcp.conclave
+    if(major===2){
+      local.codemode=true
+      config.providers={fixture:{name:"Fixture",env:["CONCLAVE_TEST_KEY"],package:"@opencode/ai/providers/openai-compatible",
+        settings:{baseURL:base},models:{controller:{name:"Controller",tool_call:true}}}}
+    }
+    local.command=[process.execPath,endpoint("../src/server.ts")]
+    local.environment.CONCLAVE_CONFIG=join(cwd,"team.json")
+    delete config.$schema
+    await mkdir(env.XDG_CONFIG_HOME,{recursive:true})
+    await writeFile(join(cwd,"opencode.json"),JSON.stringify(config))
+    await writeFile(local.environment.CONCLAVE_CONFIG,JSON.stringify({members:["alpha","beta"].map(model=>({
+      id:model,name:model==="alpha"?"Alpha":"Beta",model,endpoint:base+"/chat/completions"}))}))
+    if(major===1){
+      assert.match((await cli("mcp","list")).stdout,/conclave[^\n]*\bconnected\b/)
+      console.log(version+": MCP connection verified only (no host debate).")
+      return
+    }
+    host=spawn(executable,["serve","--hostname","127.0.0.1","--port","0"],{cwd,env,stdio:["ignore","pipe","ignore"]})
+    const address=await new Promise((ok,fail)=>{
+      let output=""
+      const timer=setTimeout(()=>fail(Error("OpenCode did not start")),10000)
+      host.once("error",()=>{clearTimeout(timer);fail(Error("OpenCode could not start"))})
+      host.once("exit",()=>{clearTimeout(timer);fail(Error("OpenCode exited before startup"))})
+      host.stdout.on("data",d=>{
+        // Password is an ephemeral fixture detail. Never log it or propagate it outside this run.
+        output=(output+d).slice(-32768)
+        const url=/server listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]
+        const key=/server password (\S+)/.exec(output)?.[1]
+        if(url&&key){clearTimeout(timer);env.OPENCODE_PASSWORD=key;ok(url)}
+      })
+    })
+    let listing=""
+    for(let i=0;i<15;i++){
+      listing=(await cli("mcp","list","--server",address)).stdout
+      if(/conclave\s+connected/.test(listing))break
+      await new Promise(ok=>setTimeout(ok,300))
+    }
+    assert.match(listing,/conclave\s+connected/)
+    for(const contract of selection==="both"?contracts:[selection]){
+      state=fixtureState(contract)
+      let result
+      try{result=await cli("run","--server",address,"--model","fixture/controller","--format","json",state.task)}
+      finally{if(state.error)throw state.error}
+      assert.deepEqual([state.invocations,state.alpha,state.beta,state.observed],[1,2,2,true],contract+" must return one result after two calls to each fixture model")
+      assert.match(result.stdout,/CONCLAVE_SMOKE_EXACT_OK/)
+      console.log(`${version}: ${contract}: 1 invocation; alpha=2, beta=2; controller received Alpha's exact proposal and consensus (${state.view}).`)
+    }
+  }finally{
+    if(host && host.exitCode===null && host.signalCode===null){
+      const exited=new Promise(done=>host.once("exit",done))
+      host.kill();await exited
+    }
+    if(fake?.listening){fake.closeAllConnections();await new Promise(done=>fake.close(done))}
+    await rm(cwd,{recursive:true,force:true})
   }
-  if (!v2) {
-    const result = await cli("mcp", "list")
-    assert.match(result.stdout, /conclave[^\n]*connected/)
-    console.log(`OpenCode ${version.trim()}: MCP connection verified (not a full host debate).`)
-  } else {
-    const result = await cli("run", ...connection, "--model", "fixture/controller", "--format", "json", "Invoke Conclave for this synthetic test.")
-    assert.ok(seenTool, `Conclave tool was not advertised: ${result.stdout.slice(-2500)} ${result.stderr.slice(-1000)}`)
-    assert.equal(counters.alpha, 2)
-    assert.equal(counters.beta, 2)
-    assert.equal(gotRecommendation, true)
-    assert.match(result.stdout, /CONCLAVE_SMOKE_OK/)
-    console.log(`${version.trim()}: ${seenTool} completed four mock model calls and returned a recommendation to OpenCode.`)
-  }
-} catch(e) {
-  console.error(e.stdout?.slice(-5000), e.stderr?.slice(-2000), counters, seenTool)
-  throw e
-} finally {
-  if (host && host.exitCode === null) {
-    host.kill(); await new Promise((done) => host.once("exit", done))
-  }
-  fake.closeAllConnections()
-  await new Promise((done) => fake.close(done))
-  await rm(cwd, { recursive: true, force: true })
+}
+
+if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+  if(!process.argv[2])throw Error("Pass an explicit installed OpenCode executable.")
+  await smoke(resolve(process.argv[2]),process.argv[3]??"both")
 }

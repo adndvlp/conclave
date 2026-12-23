@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readBallot, resolveRound } from "../src/domain/ballot.ts"
-import { runDebate } from "../src/debate.ts"
+import { runBreakingTeams, runDebate } from "../src/debate.ts"
 import { members } from "./fixtures/ballots.mjs"
 
 const line = obj => "CONCLAVE_SIGNAL " + JSON.stringify(obj)
@@ -91,4 +91,23 @@ test("FR05: exceptions with empty messages still count as provider failures", as
   const r=await runDebate(p,"fixture")
   assert.deepEqual([r.coverage,r.decision,r.stopReason,r.recommendation],["failed","none","failed",null])
   assert.ok(r.failures.every(f=>f.code==="PROVIDER_FAILED"))
+})
+
+test("FR05: unusable replies do not count as useful coverage, even after valid formation",async()=>{
+  const invalid="This reply has no recognized final signal."
+  const flat=await runDebate(members([["A",invalid],["B",invalid]]),"fixture")
+  assert.deepEqual([flat.coverage,flat.decision,flat.stopReason,flat.recommendation],["failed","none","failed",null])
+  const mixed=await runDebate(members([["A",invalid],["B","PASS"]]),"fixture")
+  assert.deepEqual([mixed.coverage,mixed.decision,mixed.stopReason],["partial","none","no_eligible"])
+  for(const split of [false,true]) {
+    const group=members(["A","B","C","D"].map((name,i)=>[name,data=>data.phase==="formation" ?
+      split?(i<2?"BREAK:x:x":"BREAK:y:y"):"PASS":invalid]))
+    const result=await runBreakingTeams(group,"fixture")
+    assert.deepEqual([result.effectiveMode,result.coverage,result.decision,result.stopReason],
+      split?["subteams","partial","none","no_eligible"]:["debate","failed","none","failed"])
+    if(split) {
+      assert.equal(result.recommendation,null)
+      assert.ok(result.subTeams.length>0 && result.subTeams.every(t=>t.status==="blocked"))
+    }
+  }
 })

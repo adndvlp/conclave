@@ -7,6 +7,21 @@ export const THREAD_LIMIT=32*1024
 export const TRANSCRIPT_LIMIT=24000
 export const addHistory=(history:string,entry:string)=>truncateUtf8(history+entry,THREAD_LIMIT,"[Earlier text truncated]\n")
 
+/** Track real loss at the point of trimming, not by guessing from model text. */
+export function transcriptTracker() {
+  let truncated = false
+  return {
+    get truncated() { return truncated },
+    append(before:string, entry:string) {
+      if (utf8Bytes(before) + utf8Bytes(entry) > THREAD_LIMIT) truncated = true
+      return addHistory(before, entry)
+    },
+    finish(text:string) {
+      return { thread:truncateUtf8(text, TRANSCRIPT_LIMIT), transcriptTruncated:truncated || utf8Bytes(text) > TRANSCRIPT_LIMIT }
+    },
+  }
+}
+
 export function buildThreadForModel(history:string,contextLimit:number):string {
   // Conservative bytes, not a claim about the model's tokenizer.
   return truncateUtf8(history,Math.min(THREAD_LIMIT,Math.max(0,Math.floor(contextLimit))),"[Earlier text truncated]\n")

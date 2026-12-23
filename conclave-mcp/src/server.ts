@@ -7,6 +7,10 @@ import { loadConfig } from "./config.ts"
 import { runBreakingTeams, runDebate } from "./debate.ts"
 import { Fault, RequestScope, failureCode, truncateUtf8 } from "./policy.ts"
 
+import type { ErrorCode } from "./policy.ts"
+import { errorV2, projectV2, resultSchema, traceCollector } from "./transport/result-v2.ts"
+import type { Context, Mode } from "./transport/result-v2.ts"
+
 const server = new McpServer({ name: "conclave", version: "0.1.0" })
 const disconnected = new AbortController()
 // Immutable trust-on-first-valid-config recipient set for this MCP process. An
@@ -28,7 +32,7 @@ const toolError = (code: string, message: string) => ({
   isError: true, content: [{ type: "text" as const, text: JSON.stringify({ code, message }) }],
 })
 
-server.registerTool("deliberate", {
+const tool = {
   description: "Run Conclave's multi-model deliberation for a coding task. Sends the task and supplied context to configured model endpoints. Returns an advisory transcript and recommendation only; never runs commands or edits files.",
   inputSchema: {
     task: z.string().trim().min(1).max(8000),
@@ -36,13 +40,17 @@ server.registerTool("deliberate", {
     mode: z.enum(["debate", "subteams"]).optional().describe("Defaults to debate; subteams uses the original Breaking Teams deliberation"),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-}, async ({ task, context, mode }, { signal }) => {
-  if (busy) return toolError("BUSY", "A Conclave debate is already running.")
+} as const
+
+async function deliberate(version:1|2, {task,context,mode}:{task:string;context?:string;mode?:Mode}, signal:AbortSignal) {
+  const requested=mode??"debate", startedAt=performance.now()
+  const state:Context={requested,requestId:crypto.randomUUID(),startedAt,planned:0,log:traceCollector()}
+  const reject = (code:ErrorCode,message:string) => version===1 ? toolError(code,message) : errorV2(state,code,message)
+  if (busy) return reject("BUSY", "A Conclave debate is already running.")
   if (Buffer.byteLength(task) + Buffer.byteLength(context ?? "") > 32 * 1024)
-    return toolError("INVALID_INPUT", "Task and context exceed the byte limit.")
+    return reject("INVALID_INPUT", "Task and context exceed the byte limit.")
 
   busy = true
-  const startedAt = performance.now()
   const hardLimit = new AbortController()
   // Config may choose a shorter duration; elapsed time loading it counts toward that deadline.
   const timer = setTimeout(() => hardLimit.abort(new Fault("DEADLINE")), 300_000)
@@ -54,8 +62,8 @@ server.registerTool("deliberate", {
     const cfg = await loadConfig(process.env.CONCLAVE_CONFIG, outer)
     outer.throwIfAborted()
     for (const warning of cfg.warnings) warnOnce(warning)
-    const requested = mode ?? "debate"
-    scope = new RequestScope(requested, cfg.policy, outer, startedAt)
+    state.planned = cfg.rounds
+    scope = state.scope = new RequestScope(requested, cfg.policy, outer, startedAt, version===2 ? {event:state.log.event} : {})
     scope.check()
     const trust = parseSecretOrigins(process.env.CONCLAVE_SECRET_ORIGINS)
     const participants = cfg.members.map(member => createParticipant(member, name => process.env[name], trust))
@@ -71,6 +79,12 @@ server.registerTool("deliberate", {
       ? await runBreakingTeams(participants, task, "", cfg.rounds, 2, cfg.maxSubTeams, 1, undefined, undefined, scope.signal, cfg.maxGlobalRounds, scope, context)
       : await runDebate(participants, task, "", cfg.rounds, 2, 1, 1, undefined, undefined, scope.signal, scope, context)
     scope.check()
+    if (version===2) {
+      await scope.drain()
+      scope.check()
+      scope.dispose() // record terminal event before producing the public trace
+      return projectV2(state,result)
+    }
     if (!result.implementer) {
       const code = result.stopReason === "budget_exhausted" ? "BUDGET_EXHAUSTED" :
         result.coverage === "failed" ? "PROVIDERS_FAILED" : "NO_QUORUM"
@@ -101,7 +115,8 @@ server.registerTool("deliberate", {
     // At the MCP boundary even arbitrary host/provider exceptions and abort reasons are untrusted.
     const code = hardLimit.signal.aborted ? "DEADLINE" :
       outer.aborted ? "CANCELLED" : err instanceof Fault ? failureCode(err) : "INTERNAL"
-    return toolError(code, "Conclave could not complete the request.")
+    if (scope && version===2) { await scope.drain(); scope.dispose() }
+    return reject(code, "Conclave could not complete the request.")
   } finally {
     try {
       await scope?.drain()
@@ -111,7 +126,11 @@ server.registerTool("deliberate", {
       busy = false
     }
   }
-})
+}
+server.registerTool("deliberate",tool,(args,{signal})=>deliberate(1,args,signal))
+server.registerTool("deliberate_v2",{...tool,outputSchema:resultSchema,
+  description:tool.description+" Use this instead of deliberate for versioned evidence, budgets and outcome. Do not call both for the same task."
+},(args,{signal})=>deliberate(2,args,signal))
 
 // SDK stdio handles data/error, but EOF is not a protocol message. A host that
 // closes its write pipe must not leave a debate (or a provider connection) alive.

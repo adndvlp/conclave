@@ -15,10 +15,10 @@ async function fixture(t, handler) {
   t.after(async()=>{ const closed=once(server,"close"); server.close(); server.closeAllConnections(); await closed })
   return `http://127.0.0.1:${server.address().port}/v1/chat/completions`
 }
-function participant(url, legacy=false) {
+function participant(url, legacy=false, key="synthetic-secret-marker") {
   const members=["a","b"].map(id=>({id,name:id.toUpperCase(),model:"test/"+id,endpoint:url,tokenParameter:"max_completion_tokens",
     ...(legacy ? {apiKeyEnv:"CONCLAVE_KEY_A"} : {adapter:"openai-compatible",secretRef:"CONCLAVE_KEY_A"})}))
-  return createParticipant(parseConfig(legacy ? {members} : {configVersion:2,members}).members[0],()=>"synthetic-secret-marker",parseSecretOrigins(JSON.stringify({CONCLAVE_KEY_A:new URL(url).origin})))
+  return createParticipant(parseConfig(legacy ? {members} : {configVersion:2,members}).members[0],()=>key,parseSecretOrigins(JSON.stringify({CONCLAVE_KEY_A:new URL(url).origin})))
 }
 const messages=[{role:"system",content:"test only"},{role:"user",content:"a synthetic task"}]
 const call=(p, extra={})=>p.complete(messages,{signal:new AbortController().signal,maxOutputTokens:90,...extra})
@@ -125,4 +125,16 @@ test("adapter HTTP: abort before request or while response stalls closes socket;
   ctl.abort(new Fault("PROVIDER_TIMEOUT"))
   await assert.rejects(wait,codeIs("PROVIDER_TIMEOUT"));await closed
   assert.equal(count,1)
+})
+
+test("adapter HTTP: an echoed bearer never enters model history; short placeholders match complete tokens only", async t=>{
+  let content = ""
+  const url = await fixture(t,(req,res)=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(
+    payload(content || "PROPOSE:output " + req.headers.authorization))))
+  await assert.rejects(call(participant(url)),codeIs("PROVIDER_PROTOCOL"))
+  const short = participant(url,false,"cat")
+  content="PROPOSE:educate the team"
+  assert.equal(await call(short),content)
+  content="PROPOSE:cat."
+  await assert.rejects(call(short),codeIs("PROVIDER_PROTOCOL"))
 })
