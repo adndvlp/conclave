@@ -2,3 +2,5 @@ node_modules/
 conclave.local.json
 .env
 .env.*
+/dist/
+/*.tgz

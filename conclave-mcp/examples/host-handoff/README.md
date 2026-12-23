@@ -2,7 +2,7 @@
 
 **Con OpenCode estándar:** pide el resultado de `deliberate_v2`, revisa la propuesta y el `recommendation.participantId`. Si decides usarlo, consulta tu tabla local de equivalencias y selecciona el modelo en [`/models`](https://opencode.ai/docs/models/) antes de enviar otra petición. Si no aparece en el selector, no está habilitado en ese proyecto. Para un nuevo trabajo también puedes elegir `opencode run --model <provider>/<model> "tu siguiente petición"` desde la terminal. No copies comandos de la respuesta de un participante. Si el historial es sensible o cambia el destinatario, empieza una sesión nueva y comparte solo lo necesario. Un ID de Conclave no es un ID ni una credencial de OpenCode.
 
-**Para una interfaz propia:** [`createOpenCodeHandoff`](../../src/host/opencode/handoff.ts) es un componente opcional de un [plugin público de servidor](https://opencode.ai/docs/build/plugins/server#sessions) de OpenCode, no un plugin autoactivado ni una tercera herramienta MCP. No necesitas instalarlo para usar Conclave. Tampoco hay un comando de confirmación expuesto al modelo.
+**Para una interfaz propia:** `createOpenCodeHandoff` (en el checkout: `src/host/opencode/handoff.ts`; en el paquete instalado: `dist/host/opencode/handoff.js`) es un componente opcional de un [plugin público de servidor](https://opencode.ai/docs/build/plugins/server#sessions) de OpenCode, no un plugin autoactivado ni una tercera herramienta MCP. No necesitas instalarlo para usar Conclave. Tampoco hay un comando de confirmación expuesto al modelo.
 
 ## Contrato del controlador
 
@@ -16,8 +16,8 @@
 Ejemplo de composición; `ui` y `policy` son componentes del **host de confianza que tú implementas**. No son APIs de OpenCode. El cliente debe ser de confianza y tener instalada la dependencia Zod fijada en el paquete Conclave; no copies solo el archivo del adaptador. La fuente de la opción y el mapa deben estar controlados por el operador, no por el contenido del proyecto.
 
 ```ts
-// Importa este archivo local desde tu plugin. No se importa nada del fork.
-import { createOpenCodeHandoff } from "<ruta-al-paquete>/src/host/opencode/handoff.ts"
+// Para el tarball instalado; desde fuente el archivo es src/host/opencode/handoff.ts.
+import { createOpenCodeHandoff } from "<ruta-absoluta-al-paquete>/dist/host/opencode/handoff.js"
 
 const handoff = createOpenCodeHandoff(ctx, {
   enabled: policy.enableConclaveHandoff === true, // ausente: apagado

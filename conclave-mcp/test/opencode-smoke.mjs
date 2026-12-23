@@ -127,7 +127,7 @@ async function smoke(executable,selection) {
   // Never supply operator API/CI tokens, NODE_OPTIONS, user profiles or a real project to the host.
   const env={PATH:process.env.PATH,HOME:cwd,USERPROFILE:cwd,TMPDIR:cwd,TMP:cwd,TEMP:cwd,
     XDG_CONFIG_HOME:join(cwd,"cfg"),XDG_DATA_HOME:join(cwd,"data"),XDG_STATE_HOME:join(cwd,"state"),XDG_CACHE_HOME:join(cwd,"cache"),
-    OPENCODE_DISABLE_AUTOUPDATE:"true",CONCLAVE_TEST_KEY:"synthetic-fixture-only",
+    OPENCODE_DISABLE_AUTOUPDATE:"true",OPENCODE_DISABLE_MODELS_FETCH:"true",CONCLAVE_TEST_KEY:"synthetic-fixture-only",
     OPENCODE_PERMISSION:JSON.stringify({"*":"deny","conclave*":"allow",execute:"allow"})}
   if(process.platform==="win32") for(const key of ["SystemRoot","ComSpec","PATHEXT"]) if(process.env[key])env[key]=process.env[key]
   const cli=async(...args)=>{

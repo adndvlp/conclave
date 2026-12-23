@@ -2,6 +2,10 @@
   <h1>&#x1F511; Conclave</h1>
 </p>
 <p align="center"><strong>Experimental multi-LLM collaborative research project. Not production-ready.</strong></p>
+
+> **Which Conclave should I use?** For current OpenCode, use the [standalone Conclave MCP server](conclave-mcp/README.md), with its own Node 24 package, install instructions and [design](docs/SDD.md). It recommends a plan; it does not edit your project or take over the current turn. Update the OpenCode host separately and test its public protocol, without merging this fork.
+>
+> **Historical fork:** The demo, Bun build, installer, releases, CLI subscriptions, automatic implementation and [older architecture documents](docs/index.md) below describe the original embedded experiment, **not** the independent package. Do not run the root installer, publish workflow or infrastructure to install the MCP server.
 <p align="center">
   <a href="https://github.com/adndvlp/conclave/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/adndvlp/conclave/publish.yml?style=flat-square&branch=main" /></a>
   <a href="https://github.com/adndvlp/conclave"><img alt="GitHub" src="https://img.shields.io/github/stars/adndvlp/conclave?style=flat-square" /></a>

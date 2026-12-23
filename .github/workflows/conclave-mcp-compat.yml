@@ -4,55 +4,124 @@ on:
     paths: ['conclave-mcp/**', '.github/workflows/conclave-mcp-compat.yml']
   pull_request:
     paths: ['conclave-mcp/**', '.github/workflows/conclave-mcp-compat.yml']
+  # GitHub only runs a scheduled workflow from the default branch. Keeping
+  # this workflow on the work branch does not enable weekly monitoring.
   schedule:
     - cron: '21 13 * * 2'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Additional published OpenCode v2 release tag
+        description: Additional exact published v2 tag (the latest stable release is always checked)
         required: false
         type: string
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: conclave-mcp
+
 jobs:
-  compat:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    defaults:
-      run:
-        working-directory: conclave-mcp
+  package:
+    name: Package / ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        version: [v1.19.6, v2.6.4, candidate]
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: conclave-mcp/package-lock.json
-      - run: npm ci
-      - run: npm run check && npm test
-      - name: Test the published Linux CLI
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+      - run: npm run lint
+      - run: npm run check
+      - run: npm test
+      - run: npm run pack:check
+      - name: Offline release verifier tests
+        shell: bash
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I -B scripts/test_opencode_release.py
+
+  plan_pinned:
+    name: Verify official metadata for the three pinned releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - &metadata_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: resolve
         env:
-          VARIANT: ${{ matrix.version }}
-          INPUT_TAG: ${{ inputs.release_tag }}
-          GH_TOKEN: ${{ github.token }}
+          # Only metadata jobs may use a token, never package or binary jobs.
+          # Untrusted PR code uses anonymous access to this public repository.
+          CONCLAVE_METADATA_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
         run: |
           set -euo pipefail
-          tag="$VARIANT"
-          if [[ "$tag" == candidate ]]; then
-            tag="${INPUT_TAG:-$(gh api repos/anomalyco/opencode/releases/latest --jq .tag_name)}"
-            [[ "$tag" =~ ^v[2-9][0-9]*\.[0-9]+\.[0-9]+$ ]] || { echo "Unverified candidate format: $tag"; exit 1; }
-          fi
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          dir="$(mktemp -d)"
-          trap 'rm -rf "$dir"' EXIT
-          curl --fail --location --silent --show-error --retry 2 \
-            "https://github.com/anomalyco/opencode/releases/download/$tag/opencode-linux-x64.tar.gz" \
-            -o "$dir/opencode.tgz"
-          tar -xzf "$dir/opencode.tgz" -C "$dir" opencode
-          node test/opencode-smoke.mjs "$dir/opencode"
+          matrix="$(python3 -I -B scripts/opencode_release.py plan-pinned)"
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$matrix"
+
+  plan_candidate:
+    name: Resolve latest once (and optional requested release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      has_new: ${{ steps.resolve.outputs.has_new }}
+    steps:
+      - *metadata_checkout
+      - id: resolve
+        env:
+          CONCLAVE_EXTRA_TAG: ${{ inputs.release_tag }}
+          CONCLAVE_METADATA_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+        run: |
+          set -euo pipefail
+          matrix="$(python3 -I -B scripts/opencode_release.py plan-candidates)"
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+          printf 'has_new=%s\n' "$(jq -r '.include | length > 0' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$matrix"
+
+  host_pinned:
+    needs: plan_pinned
+    name: ${{ matrix.tag }} / ${{ matrix.os }} / pinned / ${{ startsWith(matrix.tag, 'v1.') && 'connection only' || 'exact dual-tool E2E' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan_pinned.outputs.matrix) }}
+    steps: &verified_host_steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+      - name: Verify posted digest, native CLI version and host behavior
+        shell: bash
+        env:
+          CONCLAVE_HOST_PLAN: ${{ toJSON(matrix) }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I -B scripts/opencode_release.py run
+
+  # Failing candidate metadata fails the workflow, not a green
+  # handshake or reason to skip known baselines. Avoid empty matrix expansion.
+  host_candidate:
+    needs: plan_candidate
+    if: needs.plan_candidate.outputs.has_new == 'true'
+    name: ${{ matrix.tag }} / ${{ matrix.os }} / ${{ matrix.label }} / exact dual-tool E2E
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan_candidate.outputs.matrix) }}
+    steps: *verified_host_steps
