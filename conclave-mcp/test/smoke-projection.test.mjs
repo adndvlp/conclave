@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { conclaveConnected, hostMajor, hostProjection, verifyFixture } from "./opencode-smoke.mjs"
+import { execWithEof, safeFailure, conclaveConnected, hostMajor, hostProjection, verifyFixture } from "./opencode-smoke.mjs"
 
 const id="call_exact"
 const response=content=>[{role:"tool",tool_call_id:id,content}]
@@ -47,4 +47,18 @@ test("T10: v1/v2 colored MCP status must match the exact server and adjacent con
     "conclave-beta connected","conclave disconnected but previously connected","conclave not connected",
     "conclave\nconnected","conclave disconnected\nelsewhere connected"])
     assert.equal(conclaveConnected(listing),false,listing)
+})
+
+test("T11: CLI subprocesses receive EOF even if the executable reads piped stdin before using argv",async()=>{
+  const fixture='let n=0;process.stdin.on("data",d=>n+=d.length);process.stdin.on("end",()=>console.log(n===0?"EOF":"wrong"));'
+  const r=await execWithEof(process.execPath,["-e",fixture],{timeout:5000,maxBuffer:1024})
+  assert.equal(r.stdout.trim(),"EOF")
+})
+
+test("T11: failed-host diagnostics distinguish timeout without printing any host content",()=>{
+  const problem={killed:true,signal:"SIGTERM",stdout:'{"type":"text","data":"PRIVATE"}\n{"type":"PRIVATE"}\nPRIVATE',stderr:"PRIVATE"}
+  const out=safeFailure(problem)
+  assert.deepEqual(out,{cause:"timeout",signal:"SIGTERM",stdoutEvents:["text","other","non-json"],stderrBytes:7})
+  assert.equal(JSON.stringify(out).includes("PRIVATE"),false)
+  assert.equal(safeFailure({code:2}).cause,"exit_2")
 })

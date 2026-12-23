@@ -3,9 +3,9 @@ import { execFile, spawn } from "node:child_process"
 import { createServer } from "node:http"
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join, resolve, win32 } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { promisify, stripVTControlCharacters } from "node:util"
+import { stripVTControlCharacters } from "node:util"
 
 const contracts = ["deliberate", "deliberate_v2"]
 const record = v => v !== null && typeof v === "object" && !Array.isArray(v)
@@ -81,9 +81,37 @@ export function verifyFixture(replies, callId, contract) {
   return view
 }
 
+// The synthetic prompt is supplied on argv; stdin is intentionally empty.
+// In v2.6.7 commands/run.rs:201–228, the readiness grace is Unix-specific:
+// non-Unix reads piped stdin to EOF. Leaving execFile's pipe open blocks run
+// before the controller sees the prompt. Do not work around this by increasing the deadline.
+export function execWithEof(executable,args,opts) {
+  return new Promise((resolve,reject)=>{
+    const child=execFile(executable,args,{...opts,windowsHide:true},(err,stdout,stderr)=>{
+      if(err){err.stdout=stdout;err.stderr=stderr;reject(err)}
+      else resolve({stdout,stderr})
+    })
+    child.stdin?.end()
+  })
+}
+
+export function safeFailure(err) {
+  const known=["text","error","tool_use","step_start","step_finish","message","session","reasoning"]
+  const events=new Set()
+  for(const line of String(err.stdout??"").split(/\r?\n/)){
+    if(!line.trim())continue
+    try{const type=JSON.parse(line).type;events.add(known.includes(type)?type:"other")}
+    catch{events.add("non-json")}
+  }
+  const cause=err.code==="ERR_CHILD_PROCESS_STDIO_MAXBUFFER"?"output_limit":err.killed?"timeout":
+    typeof err.code==="number"?"exit_"+err.code:err.code==="ENOENT"?"not_found":"child_failed"
+  return {cause,signal:["SIGTERM","SIGKILL","SIGINT","SIGABRT"].includes(err.signal)?err.signal:null,
+    stdoutEvents:[...events],stderrBytes:Buffer.byteLength(String(err.stderr??""))}
+}
+
 function fixtureState(contract) {
   return {contract,task:`Independent synthetic ${contract} compatibility fixture.`,callId:`call_smoke_${contract}`,
-    alpha:0,beta:0,invocations:0,observed:false,view:"",error:null}
+    alpha:0,beta:0,controller:0,invocations:0,observed:false,view:"",error:null}
 }
 
 function reply(data, res, state) {
@@ -101,6 +129,7 @@ function reply(data, res, state) {
     return
   }
   assert.equal(data.model,"controller")
+  state.controller++
   const tool=data.tools?.find(t=>t.function?.name==="execute")
   let delta, finish="stop"
   if (state.invocations === 0 && tool) {
@@ -129,14 +158,26 @@ async function smoke(executable,selection) {
     XDG_CONFIG_HOME:join(cwd,"cfg"),XDG_DATA_HOME:join(cwd,"data"),XDG_STATE_HOME:join(cwd,"state"),XDG_CACHE_HOME:join(cwd,"cache"),
     OPENCODE_DISABLE_AUTOUPDATE:"true",OPENCODE_DISABLE_MODELS_FETCH:"true",CONCLAVE_TEST_KEY:"synthetic-fixture-only",
     OPENCODE_PERMISSION:JSON.stringify({"*":"deny","conclave*":"allow",execute:"allow"})}
-  if(process.platform==="win32") for(const key of ["SystemRoot","ComSpec","PATHEXT"]) if(process.env[key])env[key]=process.env[key]
-  const cli=async(...args)=>{
-    try{return await promisify(execFile)(executable,args,{cwd,env,timeout:35000,maxBuffer:2000000})}
-    catch(e){throw Error(`Local OpenCode ${args[0]} failed (code ${e.code??"unknown"}); host output withheld.`)}
+  if(process.platform==="win32"){
+    for(const k of ["SystemRoot","WINDIR","ComSpec","PATHEXT"])if(process.env[k])env[k]=process.env[k]
+    const root=win32.parse(cwd).root
+    Object.assign(env,{APPDATA:join(cwd,"AppData","Roaming"),LOCALAPPDATA:join(cwd,"AppData","Local"),
+      HOMEDRIVE:root.slice(0,-1),HOMEPATH:cwd.slice(root.length-1)})
   }
   const endpoint=relative=>fileURLToPath(new URL(relative,import.meta.url))
-  let host,fake,state
+  let host,fake,state,stage="version"
+  const counts=()=>({controller:state?.controller??0,invocations:state?.invocations??0,alpha:state?.alpha??0,beta:state?.beta??0,
+    verified:state?.observed??false})
+  const cli=async(...args)=>{
+    const start=performance.now()
+    try{return await execWithEof(executable,args,{cwd,env,timeout:35000,maxBuffer:2000000})}
+    catch(e){
+      // Never print a raw host line, prompt, password, URL, stdout/stderr or filesystem path.
+      throw Error("OpenCode smoke: "+JSON.stringify({stage,...counts(),elapsedMs:Math.round(performance.now()-start),...safeFailure(e)}))
+    }
+  }
   try {
+    if(process.platform==="win32")await Promise.all([env.APPDATA,env.LOCALAPPDATA].map(p=>mkdir(p,{recursive:true})))
     const version=(await cli("--version")).stdout.trim(),major=hostMajor(version)
     if(major===2){
       fake=createServer(async(req,res)=>{
@@ -166,10 +207,12 @@ async function smoke(executable,selection) {
     await writeFile(local.environment.CONCLAVE_CONFIG,JSON.stringify({members:["alpha","beta"].map(model=>({
       id:model,name:model==="alpha"?"Alpha":"Beta",model,endpoint:base+"/chat/completions"}))}))
     if(major===1){
+      stage="v1-mcp-list"
       assert.ok(conclaveConnected((await cli("mcp","list")).stdout),"Conclave MCP is not connected")
       console.log(version+": MCP connection verified only (no host debate).")
       return
     }
+    stage="serve"
     host=spawn(executable,["serve","--hostname","127.0.0.1","--port","0"],{cwd,env,stdio:["ignore","pipe","ignore"]})
     const address=await new Promise((ok,fail)=>{
       let output=""
@@ -184,6 +227,7 @@ async function smoke(executable,selection) {
         if(url&&key){clearTimeout(timer);env.OPENCODE_PASSWORD=key;ok(url)}
       })
     })
+    stage="v2-mcp-list"
     let listing=""
     for(let i=0;i<15;i++){
       listing=(await cli("mcp","list","--server",address)).stdout
@@ -192,10 +236,11 @@ async function smoke(executable,selection) {
     }
     assert.ok(conclaveConnected(listing),"Conclave MCP is not connected")
     for(const contract of selection==="both"?contracts:[selection]){
+      stage="host-run:"+contract
       state=fixtureState(contract)
       let result
       try{result=await cli("run","--server",address,"--model","fixture/controller","--format","json",state.task)}
-      finally{if(state.error)throw state.error}
+      finally{if(state.error)throw Error("OpenCode loopback fixture rejected data: "+JSON.stringify({stage,...counts()}))}
       assert.deepEqual([state.invocations,state.alpha,state.beta,state.observed],[1,2,2,true],contract+" must return one result after two calls to each fixture model")
       assert.match(result.stdout,/CONCLAVE_SMOKE_EXACT_OK/)
       console.log(`${version}: ${contract}: 1 invocation; alpha=2, beta=2; controller received Alpha's exact proposal and consensus (${state.view}).`)

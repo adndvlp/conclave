@@ -204,6 +204,9 @@ def isolated_env(home):
                XDG_CONFIG_HOME=str(home / "cfg"), XDG_CACHE_HOME=str(home / "cache"),
                XDG_STATE_HOME=str(home / "state"), XDG_DATA_HOME=str(home / "data"),
                OPENCODE_DISABLE_AUTOUPDATE="true", OPENCODE_DISABLE_MODELS_FETCH="true")
+    if os.name == "nt":
+        env.update(APPDATA=str(home / "AppData" / "Roaming"), LOCALAPPDATA=str(home / "AppData" / "Local"),
+                   HOMEDRIVE=home.drive, HOMEPATH=str(home)[len(home.drive):])
     return env
 
 
