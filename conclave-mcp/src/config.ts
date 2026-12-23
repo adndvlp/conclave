@@ -22,7 +22,7 @@ const oldMember = z.object({ ...common, tokenParameter, apiKeyEnv: ref.optional(
 const old = z.object({ ...base, members: z.array(oldMember).min(2).max(8) })
 const capabilities = z.strictObject({
   reasoning: z.boolean().optional(), vision: z.boolean().optional(), toolCall: z.boolean().optional(),
-  structuredOutput: z.boolean().optional(),
+  structuredOutput: z.boolean().optional(), speed: z.enum(["fast","standard","slow"]).optional(),
 })
 const profile = {
   ...common, secretRef: ref.optional(),

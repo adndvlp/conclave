@@ -1,6 +1,7 @@
 /** Shared security/limits; adapters own their wire format, never their authority. */
 import type { MemberConfig } from "../config.ts"
 import type { Model } from "../schema.ts"
+import { declaredCapabilities } from "../domain/descriptor.ts"
 import { Fault } from "../policy.ts"
 import { destination } from "./endpoint.ts"
 import { checkSecretOrigin, type SecretOrigins } from "./secret-origins.ts"
@@ -17,7 +18,7 @@ export function prepareProfile(m:MemberConfig, lookupSecret:SecretLookup, grants
   }
   const key=m.secretRef ? lookupSecret(m.secretRef) : undefined
   if(m.secretRef && (!key || key.length>4096 || !/^[\x21-\x7e]+$/.test(key))) throw new Fault("INVALID_CONFIG")
-  const capabilities=m.capabilities && Object.fromEntries(Object.entries(m.capabilities).filter((kv): kv is [string,boolean]=>typeof kv[1]==="boolean"))
+  const capabilities=declaredCapabilities(m.capabilities)
   const model:Model={
     id:m.id,name:m.name,providerID:dest.url.hostname,adapter:m.adapter,providerModelId:m.model,
     ...(m.contextTokens?{limit:{context:m.contextTokens}}:{}),...(capabilities?{capabilities}:{}),

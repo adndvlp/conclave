@@ -1,4 +1,7 @@
 export type ModelMessage = { role: "system" | "user" | "assistant"; content: string }
+export type ModelCapabilities = Partial<Record<"reasoning"|"vision"|"toolCall"|"structuredOutput",boolean>> & {
+  speed?: "fast" | "standard" | "slow"
+}
 export type Model = {
   id: string
   name: string
@@ -6,7 +9,7 @@ export type Model = {
   adapter?: "openai-compatible" | "anthropic" | "gemini"
   providerModelId?: string
   limit?: { context: number }
-  capabilities?: Record<string, boolean>
+  capabilities?: ModelCapabilities
 }
 export type Participant = {
   model: Model

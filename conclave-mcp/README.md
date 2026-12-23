@@ -23,6 +23,10 @@ No se reemplazan automáticamente todos los prompts ni se intercepta la sesión.
 
 ## Perfiles de modelos: elegir un protocolo, no adivinarlo
 
+El modelo que debate no adquiere permisos para ejecutar. Para que el operador elija el modelo de **la próxima petición**, consulta [selección manual y adaptador opcional de host](examples/host-handoff/README.md). El MCP sigue siendo consultivo; instalarlo no cambia el modelo de una sesión.
+
+El roster de deliberación presenta el adaptador y modelo declarados y, cuando estén configurados, la ventana de contexto y las capacidades, incluida `capabilities.speed` (`fast`, `standard` o `slow`). Son datos orientativos del operador: lo desconocido no se infiere, y ninguna declaración concede permisos.
+
 La versión del **archivo de configuración** (`configVersion: 2`) es independiente de la versión de la herramienta MCP y de OpenCode. Cada miembro declara su ID estable, nombre visible, `adapter`, `model` y `endpoint` completo. Por separado, `contextTokens` y `capabilities` son declaraciones opcionales del operador: omitirlas significa «desconocido», no una inferencia por marca o nombre.
 
 | `adapter` | Solicitud HTTP y autenticación | Restricción del perfil |
