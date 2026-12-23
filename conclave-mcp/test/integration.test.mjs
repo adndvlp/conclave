@@ -75,6 +75,12 @@ test("MCP runs a full debate over stdio against a loopback model fixture", async
     const reply = await client.callTool({ name: "deliberate", arguments: { task: "design a deterministic fixture" } })
     assert.equal(reply.isError, undefined)
     const data = JSON.parse(reply.content[0].text)
+    // Strict legacy consumer: keep this tool's successful text payload stable.
+    assert.deepEqual(Object.keys(data).sort(), ["converged", "mode", "recommended", "rounds", "subteams", "transcript"])
+    assert.equal(data.mode, "debate")
+    assert.equal(data.rounds, 2)
+    assert.deepEqual(data.subteams, [])
+    assert.match(data.transcript, /SUPPORT:Alpha:tested/)
     assert.equal(data.recommended, "Alpha")
     assert.equal(data.converged, true)
     assert.equal(requests.length, 4)
