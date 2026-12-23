@@ -55,3 +55,32 @@ global no pierde equipos bloqueados. Estos casos, la procedencia de mensajes
 y el progreso por equipo se ejercitan en `subteams.test.mjs`; el fallback
 plano devuelve una causa y conserva el acta de formación. M4 conserva el
 límite de contexto pendiente.
+
+## Después de M4
+
+La traza histórica de 117 caracteres ahora cabe incluso en 24 **bytes**, marca
+incluida. `policy.test.mjs` comprueba extremos UTF-8, un voto que no puede
+contar si la ronda queda sin presupuesto, límites compartidos entre formación,
+fallback, equipos locales y síntesis, y el ciclo de un intento transitorio.
+`config-policy.test.mjs`, `adapter-http.test.mjs` y `lifecycle.test.mjs`
+ejercitan los bordes reales (archivo, HTTP local y stdio). No hay credenciales,
+modelos externos ni medición de coste real en esas pruebas.
+
+El planificador reserva por lote antes de iniciar proveedores: primero el actor
+con menos reservas y, a igualdad, ID estable. Los reintentos autorizados forman
+un segundo lote tras el cierre del primero; también consumen llamadas y crédito.
+Se reservan hasta 1.024 tokens por turno plano/local, 384 en formación y 512
+en síntesis. Una reserva no se devuelve aunque se aborte antes del envío o
+el proveedor observe menos tokens. El resumen distingue reservas e intentos
+que sí comenzaron. Si un lote queda incompleto por presupuesto se conserva la
+evidencia, pero no se certifica una mayoría. Un ciclo final parcial de equipos
+no reutiliza el candidato de un ciclo anterior.
+
+El servidor espera que sus adaptadores terminen al cancelar: no libera el
+turno por una simple carrera con un temporizador mientras continúe el trabajo.
+Un adaptador personalizado que ignore el aborto no puede garantizar el cierre;
+no es un adaptador admisible. Los eventos de diagnóstico son opcionales, locales
+y sin contenido; la tarea/contexto solo se suministran como datos en un mensaje
+de usuario. El tamaño real de entrada, contexto, respuesta, transcript y JSON
+serializado se controla por separado. En M4 no cambia el contrato normal de
+seis campos ni se incorpora un nuevo proveedor.

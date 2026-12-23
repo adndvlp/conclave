@@ -8,7 +8,7 @@ export type Model = {
 }
 export type Participant = {
   model: Model
-  complete(messages: ModelMessage[], options: { signal: AbortSignal; maxOutputTokens: number }): Promise<string>
+  complete(messages: ModelMessage[], options: { signal: AbortSignal; maxOutputTokens: number; onBytes?: (n:number)=>void; onUsage?: (usage:{inputTokens?:number;outputTokens?:number})=>void }): Promise<string>
 }
 
 export type SubTeamStatus = "working" | "done" | "blocked"

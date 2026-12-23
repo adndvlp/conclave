@@ -15,7 +15,7 @@ export type Candidate = {
 export type BallotRound = { round: number; quorum: number; electorate: string[]; votes: Ratification[] }
 export type Coverage = "complete" | "partial" | "failed"
 export type Decision = "consensus" | "best_effort" | "none"
-export type StopReason = "quorum" | "round_limit" | "no_eligible" | "failed"
+export type StopReason = "budget_exhausted" | "quorum" | "round_limit" | "no_eligible" | "failed"
 
 const signature = /^(?:CONCLAVE_SIGNAL\b|(?:PROPOSE|QUESTION|BUILD|CHALLENGE|SYNTHESIZE|EXTEND|PASS|SUPPORT|ALIGN|LEAD|BROADCAST|BREAK)(?::|$))/
 const bounded = (v: unknown, max: number): v is string =>

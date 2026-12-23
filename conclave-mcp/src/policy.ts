@@ -1,0 +1,224 @@
+/** Request-local scheduling. A wave reserves all first attempts before any provider
+ * starts; retries are considered together, only after the first wave settles.
+ * Both waves use least-reserved actor first, then stable ID. No per-team ledgers. */
+import type { ModelMessage, Participant } from "./schema.ts"
+
+export type ErrorCode = "INVALID_CONFIG" | "INVALID_INPUT" | "BUSY" | "CANCELLED" | "DEADLINE" |
+  "BUDGET_EXHAUSTED" | "PROVIDER_TIMEOUT" | "PROVIDER_AUTH" | "PROVIDER_RATE_LIMIT" |
+  "PROVIDER_UNAVAILABLE" | "PROVIDER_HTTP" | "PROVIDER_NETWORK" | "PROVIDER_PROTOCOL" |
+  "RESPONSE_LIMIT" | "CONTEXT_LIMIT" | "PROVIDER_FAILED" | "INVALID_SIGNAL" |
+  "NO_QUORUM" | "PROVIDERS_FAILED" | "INTERNAL"
+
+export class Fault extends Error {
+  readonly code: ErrorCode
+  readonly retryAfterMs?: number
+  constructor(code: ErrorCode, retryAfterMs?: number) {
+    super(code === "CANCELLED" ? "Request cancelled" : code)
+    this.name = "ConclaveFault"
+    this.code = code
+    this.retryAfterMs = retryAfterMs
+  }
+}
+export const failureCode = (e:unknown): ErrorCode => e instanceof Fault ? e.code : "PROVIDER_FAILED"
+
+export const utf8Bytes = (s:string) => Buffer.byteLength(s,"utf8")
+/** Keep the newest text. The marker is inside the byte allowance; never split UTF-8. */
+export function truncateUtf8(s:string, max:number, marker="[truncated]\n"):string {
+  max=Math.max(0,Math.trunc(max))
+  if(utf8Bytes(s)<=max) return s.toWellFormed()
+  if(utf8Bytes(marker)>max) marker=""
+  const room=max-utf8Bytes(marker)
+  if(!room) return marker
+  const bytes=Buffer.from(s.slice(-room),"utf8")
+  let offset=Math.max(0,bytes.length-room)
+  while(offset<bytes.length && (bytes[offset]&0xc0)===0x80) offset++
+  return marker+bytes.toString("utf8",offset)
+}
+
+export type PolicyOptions = Partial<{
+  parallel:number; maxCalls:number; reservedTokens:number; deadlineMs:number;
+  providerTimeoutMs:number; retries:number
+}>
+type Options = Required<PolicyOptions>
+function setting(n:number|undefined, fallback:number, min:number, max:number):number {
+  if(n===undefined) return fallback
+  if(!Number.isSafeInteger(n)||n<min||n>max) throw new Fault("INVALID_CONFIG")
+  return n
+}
+export type Phase = "debate" | "formation" | "local" | "global"
+export type PolicyEvent = {requestId:string; phase?:Phase; round?:number; type:"phase_started"|"round_finished"|"vote_rejected"|"request_started"|"provider_started"|"provider_finished"|"provider_failed"|"budget_exhausted"|"request_cancelled"|"request_finished"; offsetMs:number; attempt?:number; code?:ErrorCode}
+type Hooks = { now?:()=>number; random?:()=>number; event?:(e:PolicyEvent)=>void }
+type Job = {p:Participant; messages:ModelMessage[]; tokens:number; resolve:(s:string)=>void; reject:(e:Fault)=>void}
+type Reserved = {job:Job; attempt:number}
+type Outcome = {text:string} | {failure:Fault}
+const retryable=new Set<ErrorCode>(["PROVIDER_NETWORK","PROVIDER_RATE_LIMIT","PROVIDER_UNAVAILABLE"])
+function sleep(ms:number,signal:AbortSignal){
+  return new Promise<void>((resolve,reject)=>{
+    if(signal.aborted) {reject(new Fault("CANCELLED"));return}
+    const onAbort=()=>{clearTimeout(timer);reject(new Fault("CANCELLED"))}
+    const timer=setTimeout(()=>{signal.removeEventListener("abort",onAbort);resolve()},ms)
+    signal.addEventListener("abort",onAbort,{once:true})
+  })
+}
+export class RequestScope {
+  readonly requestId=crypto.randomUUID()
+  readonly options:Readonly<Options>
+  readonly startedAt:number
+  readonly deadlineAtMs:number
+  readonly signal:AbortSignal
+  readonly #controller=new AbortController()
+  readonly #now:()=>number
+  readonly #random:()=>number
+  readonly #event?:Hooks["event"]
+  #timer:ReturnType<typeof setTimeout>
+  #closed=false
+  #active=0
+  #peak=0
+  #reserved=0
+  #slots=0
+  #attempts=0
+  #providerBytes=0
+  #textBytes=0
+  #observedInputTokens=0
+  #observedOutputTokens=0
+  #usageReports=0
+  #exhausted=false
+  #phase?:Phase
+  #round?:number
+  #phaseCounts:Partial<Record<Phase,number>>={}
+  #counts=new Map<string,number>()
+  #pending:Job[]=[]
+  #runner:Promise<void>|null=null
+  constructor(mode:"debate"|"subteams", options:PolicyOptions={}, hostSignal?:AbortSignal, startedAt?:number, hooks:Hooks={}) {
+    this.#now=hooks.now??(()=>performance.now())
+    this.#random=hooks.random??Math.random
+    this.#event=hooks.event
+    this.startedAt=startedAt??this.#now()
+    const calls=mode==="debate"?40:72
+    this.options=Object.freeze({
+      parallel:setting(options.parallel,4,1,8),maxCalls:Math.min(calls,setting(options.maxCalls,calls,1,72)),
+      reservedTokens:setting(options.reservedTokens,24576,1,65536),
+      deadlineMs:setting(options.deadlineMs,150000,1,300000),
+      providerTimeoutMs:setting(options.providerTimeoutMs,60000,1,60000),retries:setting(options.retries,0,0,1)
+    })
+    this.deadlineAtMs=this.startedAt+this.options.deadlineMs
+    this.signal=hostSignal?AbortSignal.any([hostSignal,this.#controller.signal]):this.#controller.signal
+    this.#timer=setTimeout(()=>this.#controller.abort(new Fault("DEADLINE")),Math.max(0,this.deadlineAtMs-this.#now()))
+    this.#timer.unref()
+    this.#emit("request_started")
+  }
+  #emit(type:PolicyEvent["type"],attempt?:number,code?:ErrorCode){
+    try { this.#event?.({type,requestId:this.requestId,phase:this.#phase,round:this.#round,offsetMs:Math.max(0,this.#now()-this.startedAt),attempt,code}) } catch { /* diagnostics are optional */ }
+  }
+  phaseStarted(phase:Phase,round:number){
+    this.check();this.#phase=phase;this.#round=round;this.#emit("phase_started")
+  }
+  roundFinished(){this.#emit("round_finished")}
+  rejected(code:ErrorCode){this.#emit("vote_rejected",undefined,code)}
+  check(){
+    if(this.#now()>=this.deadlineAtMs && !this.#controller.signal.aborted) this.#controller.abort(new Fault("DEADLINE"))
+    if(this.signal.aborted || this.#closed) throw new Fault(this.signal.reason instanceof Fault && this.signal.reason.code==="DEADLINE"?"DEADLINE":"CANCELLED")
+  }
+  get exhausted(){ return this.#exhausted }
+  summary(){
+    return {requestId:this.requestId,phaseAttempts:{...this.#phaseCounts},attempts:this.#attempts,reservedAttempts:this.#slots,reservedTokens:this.#reserved,peakConcurrency:this.#peak,
+      providerBytes:this.#providerBytes,textBytes:this.#textBytes,usageReports:this.#usageReports,observedInputTokens:this.#observedInputTokens,
+      observedOutputTokens:this.#observedOutputTokens,elapsedMs:Math.max(0,this.#now()-this.startedAt),deadlineAtMs:this.deadlineAtMs,budgetExhausted:this.#exhausted}
+  }
+  /** Queue at most a single phase/round (2–8 actors); batches never run concurrently. */
+  complete(p:Participant,messages:ModelMessage[],tokens:number):Promise<string>{
+    try { this.check() } catch(e) { return Promise.reject(e) }
+    if(!Number.isSafeInteger(tokens)||tokens<=0) return Promise.reject(new Fault("INVALID_INPUT"))
+    if(this.#pending.length>=8) return Promise.reject(new Fault("BUSY"))
+    const answer=new Promise<string>((resolve,reject)=>this.#pending.push({p,messages,tokens,resolve,reject}))
+    if(!this.#runner) this.#runner=Promise.resolve().then(async()=>{
+      try{ while(this.#pending.length) await this.#wave(this.#pending.splice(0)) }
+      finally{this.#runner=null}
+    })
+    return answer
+  }
+  #reserve(jobs:Job[]){
+    const freq=(j:Job)=>this.#counts.get(j.p.model.id)??0
+    const order=[...jobs].sort((a,b)=>freq(a)-freq(b)||(a.p.model.id<b.p.model.id?-1:a.p.model.id>b.p.model.id?1:0))
+    const reserved:Reserved[]=[]
+    for(const j of order){
+      try { this.check() } catch(e){ j.reject(new Fault(failureCode(e)));continue }
+      if(this.#exhausted || this.#slots>=this.options.maxCalls || this.#reserved+j.tokens>this.options.reservedTokens){
+        if(!this.#exhausted) this.#emit("budget_exhausted",undefined,"BUDGET_EXHAUSTED")
+        this.#exhausted=true; j.reject(new Fault("BUDGET_EXHAUSTED"));continue
+      }
+      this.#reserved+=j.tokens
+      this.#counts.set(j.p.model.id,freq(j)+1)
+      reserved.push({job:j,attempt:++this.#slots})
+    }
+    return reserved
+  }
+  async #wave(jobs:Job[]){
+    let reserved=this.#reserve(jobs)
+    for(let pass=0;reserved.length;pass++){
+      const retry:Job[]=[]
+      let next=0,maxDelay=0
+      const worker=async()=>{
+        while(next<reserved.length){
+          const r=reserved[next++], result=await this.#attempt(r)
+          if("text" in result){r.job.resolve(result.text);continue}
+          const e=result.failure
+          if(pass===0 && this.options.retries===1 && retryable.has(e.code)){
+            // Never retry earlier than Retry-After or past the request deadline.
+            const delay=Math.max(e.retryAfterMs??0,20+Math.floor(this.#random()*30))
+            if(Number.isFinite(delay) && delay>=0 && delay<this.deadlineAtMs-this.#now()){
+              maxDelay=Math.max(maxDelay,delay);retry.push(r.job);continue
+            }
+          }
+          r.job.reject(e)
+        }
+      }
+      await Promise.all(Array.from({length:Math.min(this.options.parallel,reserved.length)},worker))
+      reserved=this.#reserve(retry)
+      if(reserved.length){
+        try{ await sleep(maxDelay,this.signal);this.check() }
+        catch {let code:ErrorCode="CANCELLED";try{this.check()}catch(e){code=failureCode(e)};for(const r of reserved) r.job.reject(new Fault(code));return}
+      }
+    }
+  }
+  async #attempt({job,attempt}:Reserved):Promise<Outcome>{
+    try{this.check()}catch(e){return {failure:new Fault(failureCode(e))}}
+    const timeoutAt=this.#now()+this.options.providerTimeoutMs
+    const limit=new AbortController()
+    const signal=AbortSignal.any([this.signal,limit.signal])
+    const timeout=setTimeout(()=>limit.abort(new Fault("PROVIDER_TIMEOUT")),this.options.providerTimeoutMs)
+    this.#peak=Math.max(this.#peak,++this.#active)
+    this.#attempts++
+    if(this.#phase)this.#phaseCounts[this.#phase]=(this.#phaseCounts[this.#phase]??0)+1
+    this.#emit("provider_started",attempt)
+    try{
+      const text=await job.p.complete(job.messages,{signal,maxOutputTokens:job.tokens,
+        onBytes:n=>{if(Number.isSafeInteger(n)&&n>=0)this.#providerBytes+=n},
+        onUsage:({inputTokens,outputTokens})=>{
+          this.#usageReports++
+          if(Number.isSafeInteger(inputTokens)&&inputTokens!>=0) this.#observedInputTokens+=inputTokens!
+          if(Number.isSafeInteger(outputTokens)&&outputTokens!>=0) this.#observedOutputTokens+=outputTokens!
+        }})
+      this.check()
+      if(limit.signal.aborted||this.#now()>=timeoutAt)throw new Fault("PROVIDER_TIMEOUT")
+      if(typeof text!=="string")throw new Fault("PROVIDER_PROTOCOL")
+      if(text.length>8000||utf8Bytes(text)>16000)throw new Fault("RESPONSE_LIMIT")
+      if(!text.isWellFormed()||!text.trim())throw new Fault("PROVIDER_PROTOCOL")
+      this.#textBytes+=utf8Bytes(text)
+      this.#emit("provider_finished",attempt)
+      return {text}
+    }catch(err){
+      let fault=err instanceof Fault?err:new Fault("PROVIDER_FAILED")
+      if(limit.signal.aborted||this.#now()>=timeoutAt) fault=new Fault("PROVIDER_TIMEOUT")
+      try{this.check()}catch(e){fault=new Fault(failureCode(e))}
+      this.#emit("provider_failed",attempt,fault.code)
+      return {failure:fault}
+    }finally{clearTimeout(timeout);this.#active--}
+  }
+  async drain(){while(this.#runner) await this.#runner}
+  dispose(){
+    if(this.#closed)return
+    if(this.signal.aborted)this.#emit("request_cancelled",undefined,this.signal.reason instanceof Fault&&this.signal.reason.code==="DEADLINE"?"DEADLINE":"CANCELLED")
+    this.#closed=true;clearTimeout(this.#timer);this.#controller.abort(new Fault("CANCELLED"));this.#emit("request_finished")
+  }
+}

@@ -104,10 +104,11 @@ test("FIXED [M3] T04/F02: no local leader or available representative => null, n
   assert.equal(r.decision,"none")
 })
 
-test("BASELINE BUG [M4] T05/F04: signal-only compression returns 117 characters for a 24-char cap", () => {
+test("FIXED [M4] T05/F04: even one 117-character signal stays inside a 24-byte cap", () => {
   const thread = "[Alpha]: PROPOSE:" + "x".repeat(100)
   assert.equal(thread.length, 117)
-  assert.equal(buildThreadForModel(thread, 24), thread)
+  assert.ok(Buffer.byteLength(buildThreadForModel(thread,24))<=24)
+  assert.notEqual(buildThreadForModel(thread,24),thread)
 })
 
 test("KEEP T01/T09: legacy phase signals, payloads, invitation and invalid phase", () => {

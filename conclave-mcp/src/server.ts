@@ -1,54 +1,33 @@
-import { isAbsolute } from "node:path"
-import { readFile } from "node:fs/promises"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod/v4"
-import { runDebate, runBreakingTeams } from "./debate.ts"
-import type { Participant } from "./schema.ts"
+import { createParticipant } from "./adapters/openai-compatible.ts"
+import { parseSecretOrigins } from "./adapters/secret-origins.ts"
+import { loadConfig } from "./config.ts"
+import { runBreakingTeams, runDebate } from "./debate.ts"
+import { Fault, RequestScope, failureCode, truncateUtf8 } from "./policy.ts"
 
-const member = z.object({
-  id: z.string().regex(/^[a-zA-Z0-9_.:-]+$/).max(80),
-  name: z.string().trim().min(1).max(60),
-  model: z.string().trim().min(1).max(200),
-  endpoint: z.url({ protocol: /^https?$/ }),
-  tokenParameter: z.enum(["max_tokens", "max_completion_tokens"]).default("max_tokens"),
-  apiKeyEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).optional(),
-})
-const configSchema = z.object({ members: z.array(member).min(2).max(8), rounds: z.number().int().min(2).max(4).default(3), maxSubTeams: z.number().int().min(2).max(4).default(3) })
-
-function createParticipant(m: z.infer<typeof member>): Participant {
-  const url = new URL(m.endpoint)
-  if (url.username || url.password || url.search || url.hash) throw new Error("Use a plain Chat Completions endpoint URL")
-  if (url.protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
-    throw new Error("Remote model endpoints must use HTTPS")
-  }
-  const key = m.apiKeyEnv ? process.env[m.apiKeyEnv] : undefined
-  if (m.apiKeyEnv && !key) throw new Error(`Missing environment variable: ${m.apiKeyEnv}`)
-  return {
-    model: { id: m.id, name: m.name, providerID: url.hostname },
-    async complete(messages, { signal, maxOutputTokens }) {
-      const headers = { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) }
-      const response = await fetch(url, {
-        method: "POST", redirect: "error", headers, signal,
-        body: JSON.stringify({ model: m.model, messages, [m.tokenParameter]: maxOutputTokens, stream: false }),
-      })
-      if (!response.ok) {
-        await response.body?.cancel()
-        throw new Error(`Model endpoint returned HTTP ${response.status}`)
-      }
-      const parsed = await response.json()
-      const choice = parsed?.choices?.[0]
-      if (choice?.finish_reason === "length" || choice?.finish_reason === "content_filter")
-        throw new Error("Incomplete model response")
-      const value = choice?.message?.content
-      if (typeof value !== "string" || !value.trim()) throw new Error("Model returned no text")
-      return value
-    },
+const server = new McpServer({ name: "conclave", version: "0.1.0" })
+const disconnected = new AbortController()
+// Immutable trust-on-first-valid-config recipient set for this MCP process. An
+// edit to a reloaded config alone cannot introduce a new task/context recipient.
+let approvedOrigins: ReadonlySet<string> | undefined
+let busy = false
+const warned = new Set<string>()
+function warnOnce(code: string) {
+  // Only predefined, non-sensitive compatibility warnings are emitted. No
+  // endpoint, secret-ref name, filename, caller context, or prompt enters logs.
+  if ((code === "LEGACY_UNKNOWN_FIELDS" || code === "LOCAL_OR_PRIVATE_ENDPOINT") && !warned.has(code)) {
+    warned.add(code)
+    process.stderr.write(JSON.stringify({ event: "config_warning", code }) + "\n")
   }
 }
 
-const server = new McpServer({ name: "conclave", version: "0.1.0" })
-let busy = false
+// Codes and human-readable messages, never exception text, config paths, or cancellation reasons.
+const toolError = (code: string, message: string) => ({
+  isError: true, content: [{ type: "text" as const, text: JSON.stringify({ code, message }) }],
+})
+
 server.registerTool("deliberate", {
   description: "Run Conclave's multi-model deliberation for a coding task. Sends the task and supplied context to configured model endpoints. Returns an advisory transcript and recommendation only; never runs commands or edits files.",
   inputSchema: {
@@ -58,35 +37,92 @@ server.registerTool("deliberate", {
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 }, async ({ task, context, mode }, { signal }) => {
-  if (busy) return { isError: true, content: [{ type: "text", text: "A Conclave debate is already running." }] }
+  if (busy) return toolError("BUSY", "A Conclave debate is already running.")
+  if (Buffer.byteLength(task) + Buffer.byteLength(context ?? "") > 32 * 1024)
+    return toolError("INVALID_INPUT", "Task and context exceed the byte limit.")
+
   busy = true
+  const startedAt = performance.now()
+  const hardLimit = new AbortController()
+  // Config may choose a shorter duration; elapsed time loading it counts toward that deadline.
+  const timer = setTimeout(() => hardLimit.abort(new Fault("DEADLINE")), 300_000)
+  timer.unref()
+  const outer = AbortSignal.any([signal, disconnected.signal, hardLimit.signal])
+  let scope: RequestScope | undefined
   try {
-    const path = process.env.CONCLAVE_CONFIG
-    if (!path || !isAbsolute(path)) throw new Error("Set CONCLAVE_CONFIG to an absolute config path")
-    const cfg = configSchema.parse(JSON.parse(await readFile(path, "utf8")))
-    const participants = cfg.members.map(createParticipant)
-    const request = context ? `${task}\n\nContext:\n${context}` : task
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(150_000)])
-    const result = mode === "subteams"
-      ? await runBreakingTeams(participants, request, "", cfg.rounds, 2, cfg.maxSubTeams, 1, undefined, undefined, deadline)
-      : await runDebate(participants, request, "", cfg.rounds, 2, 1, 1, undefined, undefined, deadline)
-    if (!result.implementer) {
-      const code = "coverage" in result && result.coverage === "failed" ? "PROVIDERS_FAILED" : "NO_QUORUM"
-      return { isError: true, content: [{ type: "text", text: JSON.stringify({ code, message: "No eligible Conclave recommendation." }) }] }
+    outer.throwIfAborted()
+    const cfg = await loadConfig(process.env.CONCLAVE_CONFIG, outer)
+    outer.throwIfAborted()
+    for (const warning of cfg.warnings) warnOnce(warning)
+    const requested = mode ?? "debate"
+    scope = new RequestScope(requested, cfg.policy, outer, startedAt)
+    scope.check()
+    const trust = parseSecretOrigins(process.env.CONCLAVE_SECRET_ORIGINS)
+    const participants = cfg.members.map(member => createParticipant(member, name => process.env[name], trust))
+    // Validate all credential bindings before accepting *any* first snapshot.
+    // URL.origin canonically compares scheme + host + effective port, not path.
+    const origins = new Set(cfg.members.map(member => new URL(member.endpoint).origin))
+    if (approvedOrigins) {
+      for (const origin of origins) if (!approvedOrigins.has(origin)) throw new Fault("INVALID_CONFIG")
+    } else {
+      approvedOrigins = origins
     }
-    const transcript = result.thread.length > 24_000 ? "[Earlier transcript truncated]\n" + result.thread.slice(-24_000) : result.thread
+    const result = requested === "subteams"
+      ? await runBreakingTeams(participants, task, "", cfg.rounds, 2, cfg.maxSubTeams, 1, undefined, undefined, scope.signal, cfg.maxGlobalRounds, scope, context)
+      : await runDebate(participants, task, "", cfg.rounds, 2, 1, 1, undefined, undefined, scope.signal, scope, context)
+    scope.check()
+    if (!result.implementer) {
+      const code = result.stopReason === "budget_exhausted" ? "BUDGET_EXHAUSTED" :
+        result.coverage === "failed" ? "PROVIDERS_FAILED" : "NO_QUORUM"
+      return toolError(code, "No eligible Conclave recommendation.")
+    }
+    const marker = "[Earlier transcript truncated]\n"
+    const transcript = truncateUtf8(result.thread, 24_000, marker)
     const data = {
       mode: "effectiveMode" in result ? result.effectiveMode : "debate", recommended: result.implementer.model.name, converged: result.converged,
       rounds: "effectiveMode" in result && result.effectiveMode === "subteams" ? result.globalRounds : result.rounds,
       subteams: "subTeams" in result ? result.subTeams.map(({ name, focus, status }) => ({ name, focus, status })) : [],
       transcript,
     }
-    return { content: [{ type: "text", text: JSON.stringify(data) }] }
+    // JSON escaping expands certain valid Unicode/control characters. Bound the
+    // actual serialized tool payload, not only the UTF-8 transcript before encoding.
+    const envelopeLimit = 32 * 1024
+    let encoded = JSON.stringify(data)
+    let allowance = Buffer.byteLength(data.transcript)
+    while (Buffer.byteLength(encoded) > envelopeLimit && allowance > 0) {
+      allowance = Math.floor(allowance / 2)
+      data.transcript = truncateUtf8(result.thread, allowance, marker)
+      encoded = JSON.stringify(data)
+    }
+    if (Buffer.byteLength(encoded) > envelopeLimit)
+      return toolError("RESPONSE_LIMIT", "The recommendation exceeds the output limit.")
+    return { content: [{ type: "text" as const, text: encoded }] }
   } catch (err) {
-    return { isError: true, content: [{ type: "text", text: err instanceof Error ? err.message : "Conclave failed" }] }
+    // At the MCP boundary even arbitrary host/provider exceptions and abort reasons are untrusted.
+    const code = hardLimit.signal.aborted ? "DEADLINE" :
+      outer.aborted ? "CANCELLED" : err instanceof Fault ? failureCode(err) : "INTERNAL"
+    return toolError(code, "Conclave could not complete the request.")
   } finally {
-    busy = false
+    try {
+      await scope?.drain()
+    } finally {
+      clearTimeout(timer)
+      scope?.dispose()
+      busy = false
+    }
   }
 })
 
+// SDK stdio handles data/error, but EOF is not a protocol message. A host that
+// closes its write pipe must not leave a debate (or a provider connection) alive.
+const shutdown = () => {
+  if (disconnected.signal.aborted) return
+  disconnected.abort()
+  void server.close().catch(() => { process.exitCode = 1 })
+}
+server.server.onclose = () => disconnected.abort()
+process.stdin.once("end", shutdown)
+process.stdin.once("close", shutdown)
+process.stdin.once("error", shutdown)
+process.stdout.once("error", shutdown)
 await server.connect(new StdioServerTransport())

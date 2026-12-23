@@ -21,6 +21,12 @@ No se reemplazan automáticamente todos los prompts ni se intercepta la sesión.
 4. Verificar `opencode mcp list`. En v2 la conexión puede aparecer brevemente después de arrancar el servicio; esperar y volver a consultar el mismo servicio. Pedir en OpenCode: **«Usa la herramienta de Conclave para deliberar sobre esta tarea. Dame la recomendación, sin editar archivos todavía»**. Por defecto se ejecuta el debate normal; para Breaking Teams, pedir el modo `subteams`.
 5. Repetir el ensayo de compatibilidad con un binario local mediante `node test/opencode-smoke.mjs /ruta/al/binario/opencode`. El controlador y los dos modelos de prueba son locales y sintéticos. En v1 el ensayo solo verifica la conexión. En v2 el contrato esperado no se satisface solo con un handshake: OpenCode debe recibir una recomendación de la herramienta después de cuatro respuestas de prueba.
 
+## Destinatarios de confianza y recarga de la configuración
+
+La primera configuración válida de cada proceso MCP fija los orígenes a los que Conclave puede enviar la tarea y el contexto, incluso sin clave API. Un origen comprende protocolo, host y puerto. En llamadas posteriores se relee la configuración: cambiar una ruta en el mismo origen está permitido; añadir un origen nuevo rechaza la llamada completa con `INVALID_CONFIG`, antes de contactar a ningún participante. Para aprobar un proveedor nuevo, revisa el archivo y reinicia el proceso MCP. Una configuración inicial inválida se puede corregir sin reiniciar. Esta protección no sustituye revisar y proteger el archivo inicial, ni separa servicios distintos alojados en un mismo origen.
+
+Las referencias a claves se verifican además contra su origen autorizado. Para una clave personalizada, define el permiso en el entorno de lanzamiento del servidor MCP, separado del archivo de modelos. Por ejemplo, `CONCLAVE_SECRET_ORIGINS='{"CONCLAVE_PROXY_KEY":"https://proxy.example"}'` permite enviar la clave referenciada por `CONCLAVE_PROXY_KEY` a ese origen exacto; el mapa contiene nombres y orígenes, nunca valores secretos. Cambiar el endpoint en el archivo no cambia ese permiso. No uses una clave con más proveedores de los que necesitas.
+
 ## Mantenerlo al día sin merges
 
 - Este paquete vive en `conclave-mcp/`, separado del fork histórico. No actualizar OpenCode haciendo merge de upstream: usar su binario publicado como host y verificarlo con el ensayo CLI.
