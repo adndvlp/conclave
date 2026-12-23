@@ -28,7 +28,8 @@ test("endorsed member wins, and total provider failure is not consensus", async 
   const win = await runDebate([bot("Alpha", ["PROPOSE:test", "LEAD:tests"]), bot("Beta", ["QUESTION:scope", "SUPPORT:Alpha:evidence"])], "fixture")
   assert.equal(win.implementer.model.id, "Alpha")
   assert.equal(win.converged, true)
-  await assert.rejects(runDebate([bot("Alpha", [new Error("bad")]), bot("Beta", [new Error("bad")])], "fixture"), /No Conclave participant responded/)
+  const failed = await runDebate([bot("Alpha", [new Error("bad")]), bot("Beta", [new Error("bad")])], "fixture")
+  assert.deepEqual([failed.coverage,failed.decision,failed.stopReason,failed.recommendation], ["failed","none","failed",null])
 })
 test("majority extension stays within budget; cancellation propagates", async () => {
   const p = [bot("Alpha", ["PROPOSE:test", "EXTEND:more"]), bot("Beta", ["PROPOSE:scope", "EXTEND:more"])]
@@ -51,15 +52,17 @@ test("Breaking Teams groups members and exchanges broadcasts", async () => {
 test("MCP runs a full debate over stdio against a loopback model fixture", async () => {
   const dir = await mkdtemp(join(tmpdir(), "conclave-mcp-"))
   const requests = []
+  let responseMode = "normal"
   const upstream = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const data = JSON.parse(Buffer.concat(chunks))
     requests.push(data)
     const first = requests.filter((r) => r.model === data.model).length === 1
-    const content = first ? "PROPOSE:preserve the original parser" : data.model === "a" ? "LEAD:tested" : "SUPPORT:Alpha:tested"
+    if (responseMode === "offline") { res.writeHead(503).end(); return }
+    const content = ["length","content_filter"].includes(responseMode) ? "PROPOSE:incomplete" : responseMode === "pass" ? "PASS" : first ? "PROPOSE:preserve the original parser" : data.model === "a" ? "LEAD:tested" : "SUPPORT:Alpha:tested"
     res.setHeader("Content-Type", "application/json")
-    res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+    res.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: ["length","content_filter"].includes(responseMode) ? responseMode : undefined }] }))
   })
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve))
   const endpoint = `http://127.0.0.1:${upstream.address().port}/v1/chat/completions`
@@ -85,6 +88,14 @@ test("MCP runs a full debate over stdio against a loopback model fixture", async
     assert.equal(data.converged, true)
     assert.equal(requests.length, 4)
     assert.ok(requests.every((r) => r.tools === undefined && r.stream === false))
+    for (const [mode,code] of [["pass","NO_QUORUM"],["offline","PROVIDERS_FAILED"],["length","PROVIDERS_FAILED"],["content_filter","PROVIDERS_FAILED"]]) {
+      responseMode = mode
+      const empty = await client.callTool({ name: "deliberate", arguments: { task: "synthetic no-candidate case" } })
+      assert.equal(empty.isError,true)
+      const err=JSON.parse(empty.content[0].text)
+      assert.equal(err.code,code)
+      assert.equal(Object.hasOwn(err,"recommended"),false)
+    }
   } finally {
     await client.close()
     upstream.closeAllConnections()

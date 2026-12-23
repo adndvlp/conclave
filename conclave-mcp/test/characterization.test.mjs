@@ -1,23 +1,29 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { buildThreadForModel, parseSignal, runBreakingTeams, runDebate } from "../src/debate.ts"
+import { readBallot } from "../src/domain/ballot.ts"
 import { coordinated, electionCases, members } from "./fixtures/ballots.mjs"
 
 // A BASELINE BUG assertion is supposed to break when its owner fixes the bug.
 // Change it to a positive requirement in that same milestone; never just delete it.
-for (const { label, rows, observed } of electionCases) {
-  test(`BASELINE BUG [M2] ${label}`, async () => {
+for (const { label, rows } of electionCases) {
+  test(`FIXED [M2] no eligible proposal: ${label}`, async () => {
     const r = await runDebate(members(rows), "synthetic task")
-    assert.deepEqual([r.implementer.model.name, r.converged, r.rounds], observed)
+    assert.equal(r.recommendation, null)
+    assert.equal(r.implementer, null)
+    assert.equal(r.decision, "none")
+    assert.equal(r.stopReason, "no_eligible")
+    assert.equal(r.converged, false)
   })
 }
 
-test("BASELINE BUG [M2] T03: reversing a tied roster changes the recommendation", async () => {
+test("FIXED T03: reversing a tied roster preserves stable provisional recommendation", async () => {
   const rows = [["Alpha", "PROPOSE:first", "LEAD:ready"], ["Beta", "PROPOSE:second", "LEAD:ready"]]
   const roster = members(rows)
   const a = await runDebate(roster, "synthetic task")
   const b = await runDebate(members(rows).reverse(), "synthetic task")
-  assert.deepEqual([a.implementer.model.id, b.implementer.model.id], ["p0", "p1"])
+  assert.deepEqual([a.implementer.model.id, b.implementer.model.id], ["p0", "p0"])
+  assert.equal(a.tied && b.tied, true)
   assert.equal(a.converged || b.converged, false)
 })
 
@@ -52,8 +58,8 @@ test("KEEP T03: reversed completion order preserves a valid two-member decision"
   assert.deepEqual(await decide([1, 0]), ["p0", true, 2])
 })
 
-test("BASELINE BUG [M2] T01: empty endorsement parses with an empty target", () => {
-  assert.deepEqual(parseSignal("SUPPORT:", 2), { type: "SUPPORT", target: "", reason: undefined })
+test("FIXED T01: empty flat endorsement has no valid ballot", () => {
+  assert.equal(readBallot("SUPPORT:", 2, "p1", [], []), null)
 })
 
 for (const [label, globalReply] of [["all failed", null], ["all unparseable", "not a signal"]]) {

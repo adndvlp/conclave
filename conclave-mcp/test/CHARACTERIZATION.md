@@ -25,3 +25,19 @@ dos respuestas por participante → recomendación de Alpha. El smoke de
 `opencode-smoke.mjs` requiere un binario explícito: v1 verifica solo conexión;
 v2 recorre el host. No interpretar esta matriz como prueba con modelos de pago,
 Windows/macOS o certificación de versiones futuras de OpenCode.
+
+## Después de M2
+
+Las entradas históricas de M2 se conservan; sus pruebas ahora afirman el
+comportamiento corregido. `test/decisions.test.mjs` cubre propuestas reales,
+snapshot inmutable, votos duplicados/propios/no visibles, cobertura parcial y
+casos donde falla el proponente. El umbral es `floor(N/2)+1` por ronda sobre el
+censo fijo, no sobre la cantidad de respuestas. En un dúo son imprescindibles
+la ratificación propia y un respaldo externo; con tres o más, una mayoría
+externa puede ratificar sin voto propio si el proponente respondió válidamente
+en esa ronda. Los votos cuentan solo para una propuesta identificada, nunca
+para texto nuevo que no estaba visible al emitirlos. Los empates son
+provisionales y se desempatan por ID. `deliberate` mantiene sus seis campos
+legados en el caso normal; sin candidato devuelve un error JSON con código,
+nunca un nombre inventado. La subcoalición formada sigue con semántica histórica
+hasta M3; la compresión de contexto mantiene una prueba de defecto hasta M4.

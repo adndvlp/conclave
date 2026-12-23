@@ -37,7 +37,10 @@ function createParticipant(m: z.infer<typeof member>): Participant {
         throw new Error(`Model endpoint returned HTTP ${response.status}`)
       }
       const parsed = await response.json()
-      const value = parsed?.choices?.[0]?.message?.content
+      const choice = parsed?.choices?.[0]
+      if (choice?.finish_reason === "length" || choice?.finish_reason === "content_filter")
+        throw new Error("Incomplete model response")
+      const value = choice?.message?.content
       if (typeof value !== "string" || !value.trim()) throw new Error("Model returned no text")
       return value
     },
@@ -67,6 +70,10 @@ server.registerTool("deliberate", {
     const result = mode === "subteams"
       ? await runBreakingTeams(participants, request, "", cfg.rounds, 2, cfg.maxSubTeams, 1, undefined, undefined, deadline)
       : await runDebate(participants, request, "", cfg.rounds, 2, 1, 1, undefined, undefined, deadline)
+    if (!result.implementer) {
+      const code = "coverage" in result && result.coverage === "failed" ? "PROVIDERS_FAILED" : "NO_QUORUM"
+      return { isError: true, content: [{ type: "text", text: JSON.stringify({ code, message: "No eligible Conclave recommendation." }) }] }
+    }
     const transcript = result.thread.length > 24_000 ? "[Earlier transcript truncated]\n" + result.thread.slice(-24_000) : result.thread
     const data = {
       mode: mode ?? "debate", recommended: result.implementer.model.name, converged: result.converged,

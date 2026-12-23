@@ -1,0 +1,94 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { readBallot, resolveRound } from "../src/domain/ballot.ts"
+import { runDebate } from "../src/debate.ts"
+import { members } from "./fixtures/ballots.mjs"
+
+const line = obj => "CONCLAVE_SIGNAL " + JSON.stringify(obj)
+const roster = [{id:"a",name:"GPT"}, {id:"b",name:"GPT Pro"}, {id:"c",name:"Reviewer"}]
+const visible = roster.slice(0,2).map(({id})=>({id:id+":1:1",actorId:id,round:1,text:"plan "+id}))
+const support = {type:"SUPPORT",proposalId:"b:1:1",reason:"tested"}
+test("FR03: canonical final line is bounded, phase-aware, unique and snapshot-scoped", () => {
+  assert.deepEqual(readBallot("analysis\n"+line(support),2,"c",roster,visible),support)
+  for (const input of [line({...support,extra:true}), line({...support,reason:""}), line({...support,reason:"x".repeat(1001)}),
+    line(support)+"\nPASS", line({...support,proposalId:"b:2:1"}), line(support)+"\ntrailing commentary",
+    line({...support,type:"LEAD"}), "CONCLAVE_SIGNAL {", "SUPPORT:GP:ambiguous"]) {
+    assert.equal(readBallot(input,2,"c",roster,visible),null,input)
+  }
+  assert.equal(readBallot(line(support),2,"b",roster,visible),null)
+  assert.equal(readBallot(line(support),1,"c",roster,visible),null)
+  assert.deepEqual(readBallot("SUPPORT:GPT Pro:tested",2,"c",roster,visible),support)
+  assert.equal(readBallot("SUPPORT:GPT Pro:tested",2,"c",roster,[...visible,{...visible[1],id:"b:2:1"}]),null)
+})
+
+test("FR04: canonical proposal quorum, evidence and host/user snapshots", async () => {
+  const team = members([["GPT",line({type:"PROPOSE",text:"first"}),"PASS"],
+    ["GPT Pro",line({type:"PROPOSE",text:"second"}),line({type:"LEAD",proposalId:"p1:1:1",reason:"tested"})],
+    ["Reviewer","PASS",line({...support,proposalId:"p1:1:1"})]])
+  let snapshots = []
+  const complete = team[2].complete
+  team[2].complete = async messages => {snapshots.push(JSON.parse(messages.at(-1).content).visibleProposals); return complete()}
+  const r = await runDebate(team,"fixture")
+  assert.deepEqual(snapshots.map(ps=>ps.map(p=>p.id)), [[],["p0:1:1","p1:1:1"]])
+  assert.deepEqual([r.decision,r.coverage,r.stopReason,r.recommendation.proposal,r.recommendation.participantId],
+    ["consensus","complete","quorum","second","p1"])
+  assert.deepEqual(r.ballots.at(-1).votes.map(v=>[v.actorId,v.proposalId,v.kind]),[["p1","p1:1:1","own"],["p2","p1:1:1","external"]])
+})
+
+test("FR04: one support cannot accumulate across rounds or lower the fixed electorate", async () => {
+  const r=await runDebate(members([["A","PROPOSE:plan","PASS"],["B","PASS","SUPPORT:A:yes"],["Offline",null],["D","PASS"]]),"fixture")
+  assert.equal(r.coverage,"partial")
+  assert.equal(r.decision,"best_effort")
+  assert.equal(r.recommendation.participantId,"p0")
+  assert.equal(r.stopReason,"round_limit")
+  for (const b of r.ballots.slice(1)) {
+    assert.equal(b.quorum,3)
+    assert.deepEqual(b.votes.map(v=>v.actorId),["p1"])
+  }
+})
+
+test("FR04: duplicate submitted actor ballots are not counted; same-round references are invisible", () => {
+  const input={actorId:"c",signal:support}
+  const r=resolveRound(roster,visible,[{actorId:"b",signal:{...support,type:"LEAD"}},input,input],2,true)
+  assert.equal(r.decision,"best_effort")
+  assert.deepEqual(r.ballots.votes.map(v=>v.actorId),["b"])
+  const later=resolveRound(roster,[],[{actorId:"b",signal:{type:"PROPOSE",text:"plan"}},input],1,false)
+  assert.deepEqual(later.ballots.votes.map(v=>v.actorId),["b"])
+})
+
+test("FR04: all PASS is complete but indecisive; truncated model output cannot endorse", async () => {
+  const p=await runDebate(members([["A","PASS"],["B","PASS"]]),"fixture")
+  assert.deepEqual([p.coverage,p.decision,p.recommendation],["complete","none",null])
+  const r=await runDebate(members([["A","PROPOSE:plan","LEAD:yes"],["B","PASS","x".repeat(8001)+"\nSUPPORT:A:yes"]]),"fixture")
+  assert.equal(r.decision,"best_effort")
+  assert.equal(r.coverage,"partial")
+  assert.ok(r.failures.some(f=>f.code==="RESPONSE_LIMIT"))
+})
+
+test("FR04: three actors require two ratifiers; valid proposer response suffices when both supporters ratify", async () => {
+  const yes=await runDebate(members([["A","PROPOSE:plan","PASS"],["B","PASS","SUPPORT:A:yes"],["C","PASS","ALIGN:A:yes"]]),"fixture")
+  assert.equal(yes.decision,"consensus")
+  assert.deepEqual(yes.ballots.at(-1).votes.map(v=>v.actorId),["p1","p2"])
+  const offline=await runDebate(members([["A","PROPOSE:plan",null],["B","PASS","SUPPORT:A:yes"],["C","PASS","ALIGN:A:yes"]]),"fixture")
+  assert.equal(offline.coverage,"partial")
+  assert.equal(offline.recommendation,null)
+  assert.equal(offline.decision,"none")
+})
+
+test("T01 legacy colon aliases and ID/name collisions fail closed; exact canonical ids still work", () => {
+  const r=[{id:"p",name:"Short"},{id:"p:long",name:"Long"},{id:"z",name:"Voter"}]
+  const ps=r.slice(0,2).map(a=>({id:a.id+":1:1",actorId:a.id,round:1,text:"plan"}))
+  assert.equal(readBallot("SUPPORT:p:long:yes",2,"z",r,ps), null)
+  assert.equal(readBallot("SUPPORT:p:long:yes",2,"z",r.slice(1),ps.slice(1)).proposalId,"p:long:1:1")
+  const clash=[r[0],{id:"other",name:"p"},r[2]]
+  assert.equal(readBallot("SUPPORT:p:yes",2,"z",clash,ps),null)
+  assert.equal(readBallot(line({type:"SUPPORT",proposalId:"p:long:1:1",reason:"yes"}),2,"z",r,ps).proposalId,"p:long:1:1")
+})
+
+test("FR05: exceptions with empty messages still count as provider failures", async () => {
+  const p=members([["A","PASS"],["B","PASS"]])
+  for(const m of p) m.complete=async()=>{ throw new Error() }
+  const r=await runDebate(p,"fixture")
+  assert.deepEqual([r.coverage,r.decision,r.stopReason,r.recommendation],["failed","none","failed",null])
+  assert.ok(r.failures.every(f=>f.code==="PROVIDER_FAILED"))
+})
