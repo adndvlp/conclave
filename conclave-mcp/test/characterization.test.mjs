@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { buildThreadForModel, parseSignal, runBreakingTeams, runDebate } from "../src/debate.ts"
 import { readBallot } from "../src/domain/ballot.ts"
-import { coordinated, electionCases, members } from "./fixtures/ballots.mjs"
+import { confirm, coordinated, electionCases, members } from "./fixtures/ballots.mjs"
 
 // A BASELINE BUG assertion is supposed to break when its owner fixes the bug.
 // Change it to a positive requirement in that same milestone; never just delete it.
@@ -62,37 +62,46 @@ test("FIXED T01: empty flat endorsement has no valid ballot", () => {
   assert.equal(readBallot("SUPPORT:", 2, "p1", [], []), null)
 })
 
-for (const [label, globalReply] of [["all failed", null], ["all unparseable", "not a signal"]]) {
-  test(`BASELINE BUG [M3] T04/F02: internally approved + global ${label} => converged`, async () => {
+for (const [label, globalReply] of [["all failed", null], ["all unparseable", "not a signal"], ["generic PASS","PASS"]]) {
+  test(`FIXED [M3] T04/F02: local approval plus global ${label} never certifies a synthesis`, async () => {
     const r = await runBreakingTeams(members(coordinated(globalReply)), "synthetic task")
-    assert.equal(r.subTeamImplementers.length, 2)
-    assert.equal(r.globalRounds, 2)
-    assert.equal(r.converged, true)
+    assert.equal(r.localBallots.filter(b=>b.round===2 && b.votes.length===2).length,2)
+    assert.equal(r.globalBallots.at(-1).votes.length,0)
+    assert.deepEqual(r.uncoveredTeams,r.subTeams.map(t=>t.id))
+    assert.equal(r.converged,false)
+    assert.equal(r.implementer,null)
   })
 }
 
-test("KEEP T04: two invited teams approve internally and explicitly PASS globally", async () => {
-  const r = await runBreakingTeams(members(coordinated("PASS")), "fixture")
-  assert.deepEqual(r.subTeams.map(t => t.memberIDs.toSorted()).sort((a,b) => a[0].localeCompare(b[0])),
-    [["p0", "p1"], ["p2", "p3"]])
-  assert.equal(r.converged, true)
+test("KEEP T04: two invited teams approve internally and explicitly ratify the published global synthesis", async () => {
+  const r = await runBreakingTeams(members(coordinated(confirm)), "fixture")
+  assert.deepEqual(r.subTeams.map(t => t.memberIDs),[["p0","p1"],["p2","p3"]])
+  assert.equal(r.converged,true)
+  const ballot=r.globalBallots.at(-1)
+  assert.deepEqual(ballot.votes.map(v=>[v.teamId,v.actorId,v.synthesisId]),[["team-1","p0",ballot.snapshot.id],["team-2","p2",ballot.snapshot.id]])
+  assert.deepEqual(r.recommendation.proposal,ballot.snapshot.text)
+  assert.deepEqual(r.subTeamImplementers.map(t=>t.implementer.model.id),["p0","p2"])
 })
 
-test("BASELINE BUG [M3] T04: falling back to regular debate drops formation history", async () => {
-  const r = await runBreakingTeams(members([["Alpha", "BREAK:x:formation-marker:Beta", "PROPOSE:a", "LEAD:tested"],
+test("FIXED [M3] T04: explicit fallback preserves the formation transcript", async () => {
+  const r = await runBreakingTeams(members([["Alpha", "BREAK:x:formation-marker:p1", "PROPOSE:a", "LEAD:tested"],
     ["Beta", "PASS", "PROPOSE:b", "SUPPORT:Alpha:yes"]]), "fixture")
-  assert.equal(r.subTeams.length, 0)
-  assert.equal(r.converged, true)
-  assert.doesNotMatch(r.thread, /formation-marker/)
+  assert.deepEqual([r.requestedMode,r.effectiveMode,r.fallbackReason,r.globalRounds],["subteams","debate","no_split_majority",0])
+  assert.equal(r.subTeams.length,0)
+  assert.equal(r.converged,true)
+  assert.match(r.thread,/formation-marker/)
 })
 
-test("BASELINE BUG [M3] T04/F02: no eligible subteam leader falls back to offline first member", async () => {
+test("FIXED [M3] T04/F02: no local leader or available representative => null, not offline first member", async () => {
   const r = await runBreakingTeams(members([["Offline", null], ["A", "BREAK:x:logic", null],
     ["B", "BREAK:x:logic", null], ["C", "BREAK:y:docs", null], ["D", "BREAK:y:docs", null]]), "fixture")
-  assert.equal(r.subTeams.length, 2)
-  assert.equal(r.subTeamImplementers.length, 0)
-  assert.equal(r.converged, false)
-  assert.equal(r.implementer.model.name, "Offline")
+  assert.equal(r.subTeams.length,2)
+  assert.equal(new Set(r.subTeams.flatMap(t=>t.memberIDs)).size,5)
+  assert.equal(r.subTeamImplementers.length,0)
+  assert.equal(r.converged,false)
+  assert.equal(r.implementer,null)
+  assert.equal(r.coverage,"partial")
+  assert.equal(r.decision,"none")
 })
 
 test("BASELINE BUG [M4] T05/F04: signal-only compression returns 117 characters for a 24-char cap", () => {

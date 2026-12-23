@@ -76,8 +76,8 @@ server.registerTool("deliberate", {
     }
     const transcript = result.thread.length > 24_000 ? "[Earlier transcript truncated]\n" + result.thread.slice(-24_000) : result.thread
     const data = {
-      mode: mode ?? "debate", recommended: result.implementer.model.name, converged: result.converged,
-      rounds: "rounds" in result ? result.rounds : result.globalRounds,
+      mode: "effectiveMode" in result ? result.effectiveMode : "debate", recommended: result.implementer.model.name, converged: result.converged,
+      rounds: "effectiveMode" in result && result.effectiveMode === "subteams" ? result.globalRounds : result.rounds,
       subteams: "subTeams" in result ? result.subTeams.map(({ name, focus, status }) => ({ name, focus, status })) : [],
       transcript,
     }

@@ -1,4 +1,5 @@
 import test from "node:test"
+import { members, coordinated, confirm } from "./fixtures/ballots.mjs"
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { mkdtemp, writeFile, rm } from "node:fs/promises"
@@ -39,10 +40,7 @@ test("majority extension stays within budget; cancellation propagates", async ()
   await assert.rejects(runDebate(p, "fixture", "", 2, 2, 0, 1, undefined, undefined, AbortSignal.abort(new Error("cancelled"))), /cancelled/)
 })
 test("Breaking Teams groups members and exchanges broadcasts", async () => {
-  const p = [bot("Alpha", ["BREAK:logic:tests:Beta", "PROPOSE:test", "BROADCAST:complete", "LEAD:tests", "PASS"]),
-    bot("Beta", ["PASS", "PROPOSE:fixtures", "PASS", "SUPPORT:Alpha:evidence", "PASS"]),
-    bot("Gamma", ["BREAK:docs:examples:Delta", "PROPOSE:docs", "PASS", "LEAD:docs", "PASS"]),
-    bot("Delta", ["PASS", "PROPOSE:readme", "PASS", "ALIGN:Gamma:evidence", "PASS"])]
+  const p = members(coordinated(confirm, true))
   const r = await runBreakingTeams(p, "fixture")
   assert.equal(r.subTeams.length, 2)
   assert.equal(r.subTeamImplementers.length, 2)
@@ -59,8 +57,10 @@ test("MCP runs a full debate over stdio against a loopback model fixture", async
     const data = JSON.parse(Buffer.concat(chunks))
     requests.push(data)
     const first = requests.filter((r) => r.model === data.model).length === 1
-    if (responseMode === "offline") { res.writeHead(503).end(); return }
-    const content = ["length","content_filter"].includes(responseMode) ? "PROPOSE:incomplete" : responseMode === "pass" ? "PASS" : first ? "PROPOSE:preserve the original parser" : data.model === "a" ? "LEAD:tested" : "SUPPORT:Alpha:tested"
+    const formationOnly = responseMode === "formation-then-offline"
+    const isFormation = JSON.parse(data.messages[1].content).phase === "formation"
+    if (responseMode === "offline" || (formationOnly && !isFormation)) { res.writeHead(503).end(); return }
+    const content = ["length","content_filter"].includes(responseMode) ? "PROPOSE:incomplete" : (responseMode === "pass" || formationOnly) ? "PASS" : first ? "PROPOSE:preserve the original parser" : data.model === "a" ? "LEAD:tested" : "SUPPORT:Alpha:tested"
     res.setHeader("Content-Type", "application/json")
     res.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: ["length","content_filter"].includes(responseMode) ? responseMode : undefined }] }))
   })
@@ -95,6 +95,12 @@ test("MCP runs a full debate over stdio against a loopback model fixture", async
       const err=JSON.parse(empty.content[0].text)
       assert.equal(err.code,code)
       assert.equal(Object.hasOwn(err,"recommended"),false)
+    }
+    for (const [mode,code] of [["formation-then-offline","PROVIDERS_FAILED"],["pass","NO_QUORUM"]]) {
+      responseMode = mode
+      const reply = await client.callTool({name:"deliberate", arguments:{task:"fallback with no candidate",mode:"subteams"}})
+      assert.equal(reply.isError,true)
+      assert.equal(JSON.parse(reply.content[0].text).code,code)
     }
   } finally {
     await client.close()

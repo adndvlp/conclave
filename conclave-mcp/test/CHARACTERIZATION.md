@@ -41,3 +41,17 @@ provisionales y se desempatan por ID. `deliberate` mantiene sus seis campos
 legados en el caso normal; sin candidato devuelve un error JSON con código,
 nunca un nombre inventado. La subcoalición formada sigue con semántica histórica
 hasta M3; la compresión de contexto mantiene una prueba de defecto hasta M4.
+
+## Después de M3
+
+La formación requiere mayoría estricta de BREAK sobre el censo original;
+la prueba de cuatro miembros conserva dos equipos invitados con una tercera
+solicitud explícita de división. Las invitaciones usan IDs exactos, no nombres
+parciales. Las elecciones locales utilizan el reductor de M2. Un PASS global
+genérico no aprueba nada. La aprobación del representante cita la síntesis
+mostrada (ronda y huella del contenido) y confirma la aprobación del equipo.
+Un BROADCAST plantea una cuestión para el snapshot siguiente. El censo
+global no pierde equipos bloqueados. Estos casos, la procedencia de mensajes
+y el progreso por equipo se ejercitan en `subteams.test.mjs`; el fallback
+plano devuelve una causa y conserva el acta de formación. M4 conserva el
+límite de contexto pendiente.

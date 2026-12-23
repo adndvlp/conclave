@@ -5,10 +5,10 @@ export function members(rows) {
     let n = 0
     return {
       model: { id: `p${index}`, name, providerID: "fixture" },
-      async complete() {
+      async complete(messages) {
         const reply = script[Math.min(n++, script.length - 1)]
         if (reply === null) throw new Error("fixture unavailable")
-        return reply
+        return typeof reply === "function" ? reply(JSON.parse(messages[1].content)) : reply
       },
     }
   })
@@ -32,10 +32,18 @@ export const electionCases = [
     observed: ["First", false, 3] },
 ]
 
-// Call order (per member): formation, internal, global, internal, global.
-export const coordinated = (globalReply) => [
-  ["Alpha", "BREAK:x:logic:Beta", "PROPOSE:logic plan", globalReply, "LEAD:logic", globalReply],
-  ["Beta", "PASS", "PROPOSE:case", globalReply, "SUPPORT:Alpha:yes", globalReply],
-  ["Gamma", "BREAK:y:docs:Delta", "PROPOSE:docs plan", globalReply, "LEAD:docs", globalReply],
-  ["Delta", "PASS", "PROPOSE:note", globalReply, "ALIGN:Gamma:yes", globalReply],
-]
+// Preserve the original two-team debate, now with three explicit split votes
+// from four actors and exact member IDs. Different phases use independent ballots.
+export const wire = signal => "CONCLAVE_SIGNAL " + JSON.stringify(signal)
+export const confirm = ({synthesis}) => wire({type:"PASS",synthesisId:synthesis.id,approved:true})
+export const coordinated = (globalReply, firstBroadcast = false) => ["Alpha","Beta","Gamma","Delta"].map((name,i)=>[name, data=>{
+  if(data.phase==="formation")return [
+    "BREAK:x:logic:p1","BREAK:x:logic","BREAK:y:docs:p3","PASS"][i]
+  if(data.phase==="local"){
+    if(data.round===1)return "PROPOSE:" + ["logic plan","case","docs plan","note"][i]
+    return ["LEAD:logic","SUPPORT:Alpha:yes","LEAD:docs","ALIGN:Gamma:yes"][i]
+  }
+  if(data.phase==="global" && data.globalRound===1) return firstBroadcast && i===0 ? "BROADCAST:complete" : "PASS"
+  if(globalReply===null)throw Error("global fixture offline")
+  return typeof globalReply==="function"?globalReply(data):globalReply
+}])
