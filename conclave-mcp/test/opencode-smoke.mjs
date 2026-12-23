@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { promisify } from "node:util"
+import { promisify, stripVTControlCharacters } from "node:util"
 
 const contracts = ["deliberate", "deliberate_v2"]
 const record = v => v !== null && typeof v === "object" && !Array.isArray(v)
@@ -15,6 +15,13 @@ export function hostMajor(version) {
   const match = /^(?:opencode\s+)?v?([12])\.\d+\.\d+(?:[-+][\w.+-]+)?$/i.exec(version.trim())
   if (!match) throw Error("Unsupported OpenCode version; not treating it as a v1 handshake.")
   return Number(match[1])
+}
+
+// Compare the server name and its adjacent status on one row. OpenCode v1
+// colors the status even with piped stdout; ANSI SGR bytes are not word breaks.
+export function conclaveConnected(listing) {
+  return stripVTControlCharacters(listing).split(/\r?\n/).some(line =>
+    /(?:^|[ \t])conclave[ \t]+connected(?:$|[ \t])/.test(line))
 }
 
 function oneText(blocks) {
@@ -159,7 +166,7 @@ async function smoke(executable,selection) {
     await writeFile(local.environment.CONCLAVE_CONFIG,JSON.stringify({members:["alpha","beta"].map(model=>({
       id:model,name:model==="alpha"?"Alpha":"Beta",model,endpoint:base+"/chat/completions"}))}))
     if(major===1){
-      assert.match((await cli("mcp","list")).stdout,/conclave[^\n]*\bconnected\b/)
+      assert.ok(conclaveConnected((await cli("mcp","list")).stdout),"Conclave MCP is not connected")
       console.log(version+": MCP connection verified only (no host debate).")
       return
     }
@@ -180,10 +187,10 @@ async function smoke(executable,selection) {
     let listing=""
     for(let i=0;i<15;i++){
       listing=(await cli("mcp","list","--server",address)).stdout
-      if(/conclave\s+connected/.test(listing))break
+      if(conclaveConnected(listing))break
       await new Promise(ok=>setTimeout(ok,300))
     }
-    assert.match(listing,/conclave\s+connected/)
+    assert.ok(conclaveConnected(listing),"Conclave MCP is not connected")
     for(const contract of selection==="both"?contracts:[selection]){
       state=fixtureState(contract)
       let result

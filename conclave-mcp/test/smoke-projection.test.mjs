@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { hostMajor, hostProjection, verifyFixture } from "./opencode-smoke.mjs"
+import { conclaveConnected, hostMajor, hostProjection, verifyFixture } from "./opencode-smoke.mjs"
 
 const id="call_exact"
 const response=content=>[{role:"tool",tool_call_id:id,content}]
@@ -38,4 +38,13 @@ test("T10: validate exact v2 proposal, status and call count; validate equality 
 test("T11: only known host majors may select their compatibility path",()=>{
   assert.equal(hostMajor("1.19.6"),1);assert.equal(hostMajor("opencode v2.6.7\n"),2)
   for(const value of ["v3.0.0","unknown","1.19.6\n3.0.0","not actually v2.6.7"])assert.throws(()=>hostMajor(value),/Unsupported/)
+})
+
+test("T10: v1/v2 colored MCP status must match the exact server and adjacent connected status",()=>{
+  assert.ok(conclaveConnected("│  ✓ conclave \x1b[90mconnected\x1b[0m\r\n"))
+  assert.ok(conclaveConnected("  \x1b[1mconclave\x1b[0m  connected"))
+  for (const listing of ["conclave \x1b[90mdisconnected\x1b[0m","not-conclave connected",
+    "conclave-beta connected","conclave disconnected but previously connected","conclave not connected",
+    "conclave\nconnected","conclave disconnected\nelsewhere connected"])
+    assert.equal(conclaveConnected(listing),false,listing)
 })
