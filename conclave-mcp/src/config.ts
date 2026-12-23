@@ -15,20 +15,25 @@ const ref = z.string().max(80).refine(isSecretRef)
 const common = {
   id: z.string().min(1).max(80).regex(/^[A-Za-z0-9_.:-]+$/),
   name: safeString(60), model: safeString(200), endpoint: z.string().min(1).max(2048),
-  tokenParameter: z.enum(["max_tokens", "max_completion_tokens"]).default("max_tokens"),
 }
+const tokenParameter = z.enum(["max_tokens", "max_completion_tokens"]).default("max_tokens")
 const base = { rounds: number(2, 4).default(3), maxSubTeams: number(2, 4).default(3) }
-const oldMember = z.object({ ...common, apiKeyEnv: ref.optional() })
+const oldMember = z.object({ ...common, tokenParameter, apiKeyEnv: ref.optional() })
 const old = z.object({ ...base, members: z.array(oldMember).min(2).max(8) })
 const capabilities = z.strictObject({
   reasoning: z.boolean().optional(), vision: z.boolean().optional(), toolCall: z.boolean().optional(),
   structuredOutput: z.boolean().optional(),
 })
-const modernMember = z.strictObject({
-  ...common, adapter: z.literal("openai-compatible"), secretRef: ref.optional(),
+const profile = {
+  ...common, secretRef: ref.optional(),
   allowPrivateNetwork: z.boolean().default(false), contextTokens: number(1, 10_000_000).optional(),
   capabilities: capabilities.optional(),
-})
+}
+const modernMember = z.discriminatedUnion("adapter", [
+  z.strictObject({...profile, adapter:z.literal("openai-compatible"), tokenParameter}),
+  z.strictObject({...profile, adapter:z.literal("anthropic")}),
+  z.strictObject({...profile, adapter:z.literal("gemini")}),
+])
 const policy = z.strictObject({
   parallel: number(1, 8).optional(), maxCalls: number(1, 72).optional(), reservedTokens: number(1, 65_536).optional(),
   deadlineMs: number(1, 300_000).optional(), providerTimeoutMs: number(1, 60_000).optional(), retries: number(0, 1).optional(),
@@ -39,6 +44,9 @@ const modern = z.strictObject({
 })
 export type ConfigWarning = "LEGACY_UNKNOWN_FIELDS" | "LOCAL_OR_PRIVATE_ENDPOINT"
 export type MemberConfig = z.infer<typeof modernMember> & { legacy: boolean }
+export type OpenAICompatibleConfig = Extract<MemberConfig,{adapter:"openai-compatible"}>
+export type AnthropicConfig = Extract<MemberConfig,{adapter:"anthropic"}>
+export type GeminiConfig = Extract<MemberConfig,{adapter:"gemini"}>
 export type ConclaveConfig = {
   members: MemberConfig[]; rounds: number; maxSubTeams: number; maxGlobalRounds: number
   warnings: ConfigWarning[]; policy: PolicyOptions
@@ -62,7 +70,10 @@ export function parseConfig(value: unknown): ConclaveConfig {
     const data = old.safeParse(value)
     if (!data.success) throw invalid()
     const rawMembers = value.members as Record<string,unknown>[]
-    if (rawMembers.some(inlineCredential)) throw invalid()
+    // These reserved names request a different wire protocol or credential
+    // contract. Ignoring them could dispatch a request in the wrong format.
+    if (rawMembers.some(m => inlineCredential(m) || Object.hasOwn(m, "secretRef") ||
+        (Object.hasOwn(m, "adapter") && m.adapter !== "openai-compatible"))) throw invalid()
     const unknown = (v: Record<string,unknown>, shape: object) => Object.keys(v).some(k => !Object.hasOwn(shape, k))
     if (unknown(value, old.shape) || rawMembers.some(v => unknown(v, oldMember.shape))) warnings.add("LEGACY_UNKNOWN_FIELDS")
     const { members, rounds, maxSubTeams } = data.data

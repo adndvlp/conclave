@@ -1,0 +1,32 @@
+{
+  "configVersion": 2,
+  "rounds": 2,
+  "policy": { "parallel": 3, "maxCalls": 6, "reservedTokens": 6144, "retries": 0 },
+  "members": [
+    {
+      "id": "reviewer-a",
+      "name": "Revisión A",
+      "adapter": "openai-compatible",
+      "model": "replace-with-chat-model",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "tokenParameter": "max_completion_tokens",
+      "secretRef": "OPENAI_API_KEY"
+    },
+    {
+      "id": "reviewer-b",
+      "name": "Revisión B",
+      "adapter": "anthropic",
+      "model": "replace-with-claude-model",
+      "endpoint": "https://api.anthropic.com/v1/messages",
+      "secretRef": "ANTHROPIC_API_KEY"
+    },
+    {
+      "id": "reviewer-c",
+      "name": "Revisión C",
+      "adapter": "gemini",
+      "model": "replace-with-gemini-model",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/replace-with-gemini-model:generateContent",
+      "secretRef": "GEMINI_API_KEY"
+    }
+  ]
+}

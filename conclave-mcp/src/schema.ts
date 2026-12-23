@@ -3,6 +3,8 @@ export type Model = {
   id: string
   name: string
   providerID: string
+  adapter?: "openai-compatible" | "anthropic" | "gemini"
+  providerModelId?: string
   limit?: { context: number }
   capabilities?: Record<string, boolean>
 }

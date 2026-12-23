@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod/v4"
-import { createParticipant } from "./adapters/openai-compatible.ts"
+import { createParticipant } from "./adapters/factory.ts"
 import { parseSecretOrigins } from "./adapters/secret-origins.ts"
 import { loadConfig } from "./config.ts"
 import { runBreakingTeams, runDebate } from "./debate.ts"
