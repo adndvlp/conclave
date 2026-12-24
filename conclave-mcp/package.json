@@ -14,7 +14,8 @@
     "format:check": "node scripts/format-check.mjs",
     "lint": "npm run format:check && node scripts/lint.mjs",
     "prepack": "npm run build",
-    "pack:check": "npm run build && node scripts/pack-check.mjs"
+    "pack:check": "npm run build && node scripts/pack-check.mjs",
+    "live:check": "node scripts/live-check.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
