@@ -1,25 +1,15 @@
 import { createHash } from "node:crypto"
 import { compareId } from "./ballot.ts"
 import type { Actor } from "./ballot.ts"
+import { bounded as nonempty, exactKeys as keys, readDirective as directive } from "./signal.ts"
 
 export type Break = {type:"BREAK"; team:string; focus:string; invites:string[]}
+/** A whole division of the roster. Members answer without seeing each other, so asking
+ * them for matching fragments would almost never produce compatible teams. */
+export type Split = {type:"SPLIT"; teams:{team:string; focus:string; members:string[]}[]}
 type Global = {type:"PASS"; synthesisId:string; approved:boolean} | {type:"BROADCAST"; message:string}
-const nonempty = (v:unknown,n:number):v is string => typeof v === "string" && v.trim().length>0 && v.length<=n
-const keys = (v:Record<string,unknown>, ks:string[]) => Object.keys(v).length===ks.length && ks.every(k=>Object.hasOwn(v,k))
-
-// Extract a single trailing directive, never a directive from earlier prose or a truncated reply.
-function directive(text:string):string|Record<string,unknown>|null {
-  const lines=text.trim().split(/\r?\n/).map(l=>l.trim().replace(/^\*+|\*+$|^_+|_+$/g,"").trim())
-  if(lines.slice(0,-1).some(l=>/^(?:CONCLAVE_SIGNAL\b|(?:BREAK|BROADCAST|PASS|LEAD|PROPOSE|SUPPORT|ALIGN|EXTEND|QUESTION|CHALLENGE|SYNTHESIZE|BUILD)(?::|$))/.test(l))) return null
-  const last=lines.at(-1)??""
-  if(!last.startsWith("CONCLAVE_SIGNAL ")) return last
-  try {
-    const obj=JSON.parse(last.slice("CONCLAVE_SIGNAL ".length))
-    return !obj||typeof obj!=="object"||Array.isArray(obj)?null:obj
-  } catch {return null}
-}
-
-export function readFormation(text:string,roster:readonly Actor[]):Break|{type:"PASS"}|null {
+export function readFormation(text:string,roster:readonly Actor[]):Break|Split|{type:"PASS"}|null {
+  const known=(ids:unknown):ids is string[]=>Array.isArray(ids) && new Set(ids).size===ids.length && ids.every(id=>roster.some(m=>m.id===id))
   let x:ReturnType<typeof directive>=directive(text)
   if(typeof x==="string"){
     if(x==="PASS") return {type:"PASS"}
@@ -28,10 +18,17 @@ export function readFormation(text:string,roster:readonly Actor[]):Break|{type:"
     x={type:"BREAK",team:m[1],focus:m[2],invites:m[3]?m[3].split(",").map(s=>s.trim()):[]}
   }
   if(!x) return null
-  if(x.type==="PASS" && keys(x,["type"])) return {type:"PASS"}
+  if(x.type==="PASS" && keys(x,["type"],["reason"])) return {type:"PASS"}
+  if(x.type==="SPLIT") {
+    const teams:unknown=x.teams
+    if(!keys(x,["type","teams"]) || !Array.isArray(teams) || teams.length<2 || teams.length>roster.length) return null
+    const parsed=teams.flatMap(t=>t && typeof t==="object" && keys(t,["team","focus","members"]) && nonempty(t.team,64) && nonempty(t.focus,400) &&
+      known(t.members) ? [{team:t.team.trim(),focus:t.focus.trim(),members:t.members}] : [])
+    if(parsed.length!==teams.length || new Set(parsed.map(t=>t.team.toLowerCase())).size!==teams.length || !known(parsed.flatMap(t=>t.members))) return null
+    return {type:"SPLIT",teams:parsed}
+  }
   if(x.type!=="BREAK" || !keys(x,["type","team","focus","invites"]) || !nonempty(x.team,64) || !nonempty(x.focus,400) ||
-    !Array.isArray(x.invites) || x.invites.length>roster.length || new Set(x.invites).size!==x.invites.length ||
-    !x.invites.every(id=>typeof id==="string" && roster.some(m=>m.id===id))) return null
+    !known(x.invites)) return null
   return {type:"BREAK",team:x.team.trim(),focus:x.focus.trim(),invites:x.invites}
 }
 
@@ -51,14 +48,29 @@ export function readGlobal(text:string,visibleId:string):Global|null {
 export type TeamPlan={id:string;name:string;focus:string;memberIDs:string[];proposerIDs:string[]}
 export type FormationResult={ok:true;teams:TeamPlan[]}|{ok:false;reason:"no_split_majority"|"invalid_team_count"|"conflicting_focus"|"conflicting_invites"|"undersized_team"}
 
+/** Complete divisions: the one most members drew alike goes first, then stable ID. */
+function divisions(voters:readonly Actor[],ballots:ReadonlyMap<string,Break|Split>) {
+  const plans=voters.flatMap(({id})=>{
+    const b=ballots.get(id)
+    return b?.type==="SPLIT" ? [{id,teams:b.teams,shape:b.teams.map(t=>t.members.toSorted(compareId).join()).sort().join("|")}] : []
+  })
+  const alike=(shape:string)=>plans.filter(p=>p.shape===shape).length
+  return plans.sort((a,b)=>alike(b.shape)-alike(a.shape) || compareId(a.id,b.id))
+}
+
 // A member's own choice takes priority over invitations. Without an explicit
 // choice, ambiguous invitations fail closed. Assign remaining actors by size/ID.
-export function formTeams(roster:readonly Actor[],ballots:ReadonlyMap<string,Break>,maxTeams:number):FormationResult {
+export function formTeams(roster:readonly Actor[],ballots:ReadonlyMap<string,Break|Split>,maxTeams:number):FormationResult {
   const voters=[...roster].sort((a,b)=>compareId(a.id,b.id))
   if(voters.filter(m=>ballots.has(m.id)).length<Math.floor(voters.length/2)+1) return {ok:false,reason:"no_split_majority"}
+  const drawn=divisions(voters,ballots).map(({id:author,teams}):FormationResult=>teams.length>Math.min(maxTeams,Math.floor(voters.length/2)) ?
+    {ok:false,reason:"invalid_team_count"} :
+    complete(teams.map((t,i)=>({id:`team-${i+1}`,name:t.team,focus:t.focus,memberIDs:[...t.members],proposerIDs:[author]})),
+      voters.map(v=>v.id).filter(id=>!teams.some(t=>t.members.includes(id)))))
+  if(drawn.length) return drawn.find(r=>r.ok)??drawn[0]
   const groups=new Map<string,TeamPlan>()
   for(const {id} of voters){
-    const b=ballots.get(id); if(!b) continue
+    const b=ballots.get(id); if(b?.type!=="BREAK") continue
     const key=b.team
     const t=groups.get(key)??{id:"",name:key,focus:b.focus,memberIDs:[],proposerIDs:[]}
     if(t.focus!==b.focus) return {ok:false,reason:"conflicting_focus"}
@@ -69,11 +81,16 @@ export function formTeams(roster:readonly Actor[],ballots:ReadonlyMap<string,Bre
   teams.forEach((t,i)=>{t.id=`team-${i+1}`})
   const free:string[]=[]
   for(const {id} of voters.filter(m=>!ballots.has(m.id))){
-    const invited=teams.filter(t=>t.proposerIDs.some(p=>ballots.get(p)!.invites.includes(id)))
+    const invited=teams.filter(t=>t.proposerIDs.some(p=>{const b=ballots.get(p);return b?.type==="BREAK"&&b.invites.includes(id)}))
     if(invited.length>1) return {ok:false,reason:"conflicting_invites"}
     if(invited.length===1) invited[0].memberIDs.push(id)
     else free.push(id)
   }
+  return complete(teams,free)
+}
+
+/** Place members nobody assigned in the smallest team, then enforce the minimum size. */
+function complete(teams:TeamPlan[],free:string[]):FormationResult {
   for(const id of free) [...teams].sort((a,b)=>a.memberIDs.length-b.memberIDs.length || compareId(a.id,b.id))[0].memberIDs.push(id)
   if(teams.some(t=>t.memberIDs.length<2)) return {ok:false,reason:"undersized_team"}
   for(const t of teams)t.memberIDs.sort(compareId)

@@ -1,3 +1,5 @@
+import { bounded, exactKeys as keys, readDirective } from "./signal.ts"
+
 /** Pure flat debate decisions. No host, provider, filesystem or transport dependency. */
 export type Actor = { id: string; name: string }
 export type Proposal = { id: string; actorId: string; text: string; round: number }
@@ -17,42 +19,40 @@ export type Coverage = "complete" | "partial" | "failed"
 export type Decision = "consensus" | "best_effort" | "none"
 export type StopReason = "budget_exhausted" | "deadline" | "quorum" | "round_limit" | "no_eligible" | "failed"
 
-const signature = /^(?:CONCLAVE_SIGNAL\b|(?:PROPOSE|QUESTION|BUILD|CHALLENGE|SYNTHESIZE|EXTEND|PASS|SUPPORT|ALIGN|LEAD|BROADCAST|BREAK)(?::|$))/
-const bounded = (v: unknown, max: number): v is string =>
-  typeof v === "string" && v.trim().length > 0 && v.length <= max
-const keys = (v: object, wanted: string[]) =>
-  Object.keys(v).length === wanted.length && wanted.every(k => Object.hasOwn(v, k))
+// Prompts ask for less (see prompts.ts): a slightly long plan is not worth losing a vote.
+const PLAN_LIMIT = 4000, REASON_LIMIT = 1000
+/** Fixed electorate: members that fail still count in the denominator. */
+export const majority = (members: number) => Math.floor(members / 2) + 1
 export const compareId = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 
-function decode(v: unknown, round: number): FlatSignal | null {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null
-  const s = v as Record<string, unknown>
+function decode(s: Record<string, unknown>, round: number): FlatSignal | null {
   switch (s.type) {
-    case "PASS": return keys(s, ["type"]) ? { type: "PASS" } : null
+    case "PASS": return keys(s, ["type"], ["reason"]) ? { type: "PASS" } : null
     case "PROPOSE":
-      return keys(s, ["type","text"]) && bounded(s.text, 2000) ? { type: s.type, text: s.text.trim() } : null
+      return keys(s, ["type","text"]) && bounded(s.text, PLAN_LIMIT) ? { type: s.type, text: s.text.trim() } : null
     case "LEAD": case "SUPPORT": case "ALIGN":
-      return round > 1 && keys(s, ["type","proposalId","reason"]) && bounded(s.proposalId,128) && bounded(s.reason,1000)
+      return round > 1 && keys(s, ["type","proposalId","reason"]) && bounded(s.proposalId,128) && bounded(s.reason,REASON_LIMIT)
         ? { type:s.type, proposalId:s.proposalId, reason:s.reason.trim() } : null
     case "QUESTION": case "BUILD": case "CHALLENGE": case "SYNTHESIZE": case "EXTEND":
-      return (s.type === "QUESTION" ? round === 1 : round > 1) && keys(s, ["type","reason"]) && bounded(s.reason,1000)
+      return (s.type === "QUESTION" ? round === 1 : round > 1) && keys(s, ["type","reason"]) && bounded(s.reason,REASON_LIMIT)
         ? {type:s.type, reason:s.reason.trim()} : null
     default: return null
   }
 }
 
+/** One live plan per member: a new PROPOSE replaces its author's previous one. */
+export const livePlans = (proposals: readonly Proposal[]) =>
+  proposals.filter((p, i) => !proposals.slice(i + 1).some(q => q.actorId === p.actorId))
+
 /** One directive, at the end. A legacy target resolves only against the immutable
  * prior snapshot, never against same-round arrivals or ambiguous name fragments. */
 export function readBallot(text: string, round: number, actorId: string, roster: readonly Actor[],
   visible: readonly Proposal[]): FlatSignal | null {
-  const lines = text.trim().split(/\r?\n/).map(l => l.trim().replace(/^\*+|\*+$|^_+|_+$/g,"").trim())
-  const line = lines.at(-1) ?? ""
-  if (!signature.test(line) || lines.slice(0,-1).some(l => signature.test(l))) return null
+  const line = readDirective(text)
+  if (line === null) return null
   let signal: FlatSignal | null
-  const prefix = "CONCLAVE_SIGNAL "
-  if (line.startsWith(prefix)) {
-    try { signal = decode(JSON.parse(line.slice(prefix.length)), round) } catch { return null }
-  } else {
+  if (typeof line !== "string") signal = decode(line, round)
+  else {
     const colon = line.indexOf(":")
     const kind = colon === -1 ? line : line.slice(0,colon)
     const data = colon === -1 ? "" : line.slice(colon+1).trim()
@@ -86,7 +86,7 @@ export function resolveRound(roster: readonly Actor[], previous: readonly Propos
   round: number, allowConsensus: boolean) {
   const actors = [...roster].sort((a,b) => compareId(a.id,b.id))
   const electorate = actors.map(a=>a.id)
-  const quorum = Math.floor(actors.length / 2) + 1
+  const quorum = majority(actors.length)
   const proposals = [...previous]
   const eligible = new Set<string>()
   const votes: Ratification[] = []

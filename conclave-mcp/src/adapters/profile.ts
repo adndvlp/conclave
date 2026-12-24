@@ -21,8 +21,8 @@ export function prepareProfile(m:MemberConfig, lookupSecret:SecretLookup, grants
   const capabilities=declaredCapabilities(m.capabilities)
   // An unversioned endpoint may be a small local server that rejects large caps.
   // A declared reasoning model needs room to think before it writes its ballot.
-  const cap=m.maxOutputTokens ?? Math.min(m.contextTokens ? Math.max(1,Math.floor(m.contextTokens/2)) : Infinity,
-    m.legacy ? 4_096 : m.capabilities?.reasoning ? 16_384 : DEFAULT_OUTPUT_TOKENS)
+  const cap=m.maxOutputTokens ?? Math.max(1,Math.min(Math.floor((m.contextTokens??Infinity)/2),
+    m.legacy ? 4_096 : m.capabilities?.reasoning ? 16_384 : DEFAULT_OUTPUT_TOKENS))
   const model:Model={
     id:m.id,name:m.name,providerID:dest.url.hostname,adapter:m.adapter,providerModelId:m.model,
     limit:{...(m.contextTokens?{context:m.contextTokens}:{}),output:cap},...(capabilities?{capabilities}:{}),

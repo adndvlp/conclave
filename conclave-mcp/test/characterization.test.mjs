@@ -1,7 +1,9 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { buildThreadForModel, parseSignal, runBreakingTeams, runDebate } from "../src/debate.ts"
+import { runBreakingTeams, runDebate } from "../src/debate.ts"
 import { readBallot } from "../src/domain/ballot.ts"
+import { readFormation, readGlobal } from "../src/domain/teams.ts"
+import { truncateUtf8 } from "../src/policy.ts"
 import { confirm, coordinated, electionCases, members } from "./fixtures/ballots.mjs"
 
 // A BASELINE BUG assertion is supposed to break when its owner fixes the bug.
@@ -109,22 +111,22 @@ test("FIXED [M3] T04/F02: no local leader or available representative => null, n
 test("FIXED [M4] T05/F04: even one 117-character signal stays inside a 24-byte cap", () => {
   const thread = "[Alpha]: PROPOSE:" + "x".repeat(100)
   assert.equal(thread.length, 117)
-  assert.ok(Buffer.byteLength(buildThreadForModel(thread,24))<=24)
-  assert.notEqual(buildThreadForModel(thread,24),thread)
+  assert.ok(Buffer.byteLength(truncateUtf8(thread,24))<=24)
+  assert.notEqual(truncateUtf8(thread,24),thread)
 })
 
-test("KEEP T01/T09: legacy phase signals, payloads, invitation and invalid phase", () => {
-  for (const [round, global, text, want] of [
-    [1, false, "note\n**PROPOSE:plan**", { type: "PROPOSE", payload: "plan" }],
-    [1, false, "QUESTION:scope", { type: "QUESTION", payload: "scope" }],
-    [1, false, "BREAK:logic:tests:Beta,Gamma", { type: "BREAK", teamName: "logic", focus: "tests", invites: ["Beta","Gamma"] }],
-    [2, false, "LEAD:tested", { type: "LEAD", payload: "tested" }],
-    [2, false, "SUPPORT:Beta:fit", { type: "SUPPORT", target: "Beta", reason: "fit" }],
-    [2, false, "ALIGN:Beta:fit", { type: "ALIGN", target: "Beta", reason: "fit" }],
-    ...["BUILD","CHALLENGE","SYNTHESIZE","EXTEND"].map(type => [2,false,type+":idea",{type,payload:"idea"}]),
-    [2, true, "BROADCAST:dependency", { type: "BROADCAST", payload: "dependency" }],
-    [2, true, "PASS", { type: "PASS", payload: undefined }],
-    [1, false, "LEAD:test", null], [2, true, "QUESTION:test", null],
-    [2, false, "no signal", null],
-  ]) assert.deepEqual(parseSignal(text, round, global), want, text)
+test("KEEP T01/T09: historical KIND:text directives still work in every phase that uses them", () => {
+  const roster=[{id:"p0",name:"Alpha"},{id:"p1",name:"Beta"},{id:"p2",name:"Gamma"}]
+  const visible=roster.slice(0,2).map(({id})=>({id:id+":1:1",actorId:id,round:1,text:"plan"}))
+  const flat=(text,round)=>readBallot(text,round,"p0",roster,visible)
+  assert.deepEqual(flat("note\n**PROPOSE:plan**",1),{type:"PROPOSE",text:"plan"})
+  assert.deepEqual(flat("QUESTION:scope",1),{type:"QUESTION",reason:"scope"})
+  assert.deepEqual(flat("LEAD:tested",2),{type:"LEAD",proposalId:"p0:1:1",reason:"tested"})
+  for(const type of ["SUPPORT","ALIGN"])assert.deepEqual(flat(type+":Beta:fit",2),{type,proposalId:"p1:1:1",reason:"fit"})
+  for(const type of ["BUILD","CHALLENGE","SYNTHESIZE","EXTEND"])assert.deepEqual(flat(type+":idea",2),{type,reason:"idea"})
+  assert.deepEqual(readFormation("BREAK:logic:tests:p1,p2",roster),{type:"BREAK",team:"logic",focus:"tests",invites:["p1","p2"]})
+  assert.deepEqual(readGlobal("BROADCAST:dependency","x"),{type:"BROADCAST",message:"dependency"})
+  assert.deepEqual(readFormation("PASS",roster),{type:"PASS"})
+  for(const [text,round] of [["LEAD:test",1],["SUPPORT:Beta",2],["QUESTION:late",2],["no signal",2]])assert.equal(flat(text,round),null,text)
+  assert.equal(readGlobal("QUESTION:test","x"),null)
 })

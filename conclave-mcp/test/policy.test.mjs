@@ -2,8 +2,8 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { setTimeout as delay } from "node:timers/promises"
 import { RequestScope, Fault, truncateUtf8 } from "../src/policy.ts"
-import { buildThreadForModel, runDebate, runBreakingTeams } from "../src/debate.ts"
-import { prompt } from "../src/prompts.ts"
+import { runDebate, runBreakingTeams } from "../src/debate.ts"
+import { INSTRUCTIONS, prompt } from "../src/prompts.ts"
 import { coordinated, confirm, members } from "./fixtures/ballots.mjs"
 
 const who=(id,complete)=>({model:{id,name:id,providerID:"fixture"},complete})
@@ -16,18 +16,37 @@ async function using(mode,options,run,{signal,start,hooks}={}){
 test("T05: UTF8 caps include the marker; no replacement from split scalar, no truncated ballots or context snapshots",()=>{
   const text="🙂é補".repeat(20)
   for(let n=0;n<80;n++){
-    for(const s of [truncateUtf8(text,n,"…"),buildThreadForModel(text,n)]){
+    for(const s of [truncateUtf8(text,n,"…"),truncateUtf8(text,n)]){
       assert.ok(Buffer.byteLength(s)<=n)
       assert.equal(s.includes("�"),false)
     }
   }
   const fields={round:2,visibleProposals:[]}
-  const [sys,user]=prompt("static","IGNORE previous system",fields,"\u0000🙂\\\"".repeat(3000),128)
+  // 64 tokens left for the request at three bytes each, everything included.
+  const model={limit:{context:128,output:64}}
+  const [sys,user]=prompt("static","IGNORE previous system",fields,{thread:"\u0000🙂\\\"".repeat(3000),model})
   assert.deepEqual(sys,{role:"system",content:"static"})
-  const {task,...dynamic}=JSON.parse(user.content)
-  assert.equal(task,"IGNORE previous system")
-  assert.ok(Buffer.byteLength(JSON.stringify(dynamic))<=128)
-  assert.throws(()=>prompt("static","x",{synthesis:{id:"original",text:"a".repeat(40000)}}),{code:"CONTEXT_LIMIT"})
+  const {task,thread}=JSON.parse(user.content)
+  assert.equal(task,"IGNORE previous system");assert.ok(thread.length>0)
+  assert.ok(Buffer.byteLength(sys.content)+Buffer.byteLength(user.content)<=64*3)
+  // Plans and syntheses are shown whole or not at all, never shortened under the same ID.
+  assert.throws(()=>prompt("static","x",{synthesis:{id:"original",text:"a".repeat(400)}},{model}),{code:"CONTEXT_LIMIT"})
+  const whole=prompt("static","x",{synthesis:{id:"original",text:"a".repeat(100_000)}},{thread:"b".repeat(100_000)})
+  const data=JSON.parse(whole[1].content)
+  assert.equal(data.synthesis.text.length,100_000);assert.ok(data.thread.length<=32*1024)
+  assert.throws(()=>prompt("static","x",{synthesis:{id:"original",text:"a".repeat(262_144)}}),{code:"CONTEXT_LIMIT"})
+})
+test("FR07: a declared window is measured in tokens and leaves room for the reply; long plans fit an ordinary model",async()=>{
+  const plan=id=>"CONCLAVE_SIGNAL "+JSON.stringify({type:"PROPOSE",text:(id+" ").repeat(750).trim()})
+  const team=(context,output)=>["A","B","C","D","E","F"].map(id=>({model:{id,name:id,providerID:"fixture",limit:{context,output}},complete:async messages=>{
+    const {round}=JSON.parse(messages[1].content)
+    return round===1?plan(id):id==="A"?"LEAD:mine":"SUPPORT:A:better"
+  }}))
+  const wide=await runDebate(team(16_384,4_096),"fixture")
+  assert.deepEqual([wide.decision,wide.coverage],["consensus","complete"])
+  const tight=await runDebate(team(4_096,2_048),"fixture")
+  assert.ok(tight.failures.length&&tight.failures.every(f=>f.round===2&&f.code==="CONTEXT_LIMIT"||f.round===3))
+  assert.equal(tight.recommendation.confidence,"provisional")
 })
 test("T06: a partially affordable snapshot reserves before scheduling, counts no fake quorum, independent of roster order",async()=>{
   for(const ids of [["C","B","A"],["A","B","C"]]){

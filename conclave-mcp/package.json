@@ -42,6 +42,7 @@
     "dist/config.js",
     "dist/debate.js",
     "dist/domain/ballot.js",
+    "dist/domain/signal.js",
     "dist/domain/descriptor.js",
     "dist/domain/teams.js",
     "dist/engine/subteams.js",

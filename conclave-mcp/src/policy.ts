@@ -1,7 +1,7 @@
 /** Request-local scheduling. A wave reserves all first attempts before any provider
  * starts; retries are considered together, only after the first wave settles.
  * Both waves use least-reserved actor first, then stable ID. No per-team ledgers. */
-import type { ModelMessage, Participant } from "./schema.ts"
+import type { Model, ModelMessage, Participant } from "./schema.ts"
 
 export const ERROR_CODES = [
   "INVALID_CONFIG", "INVALID_INPUT", "BUSY", "CANCELLED", "DEADLINE",
@@ -43,6 +43,9 @@ export function truncateUtf8(s:string, max:number, marker="[truncated]\n"):strin
 // ceiling sent to the provider, not a target: only generated tokens are produced.
 export const DEFAULT_OUTPUT_TOKENS = 8_192
 export const MAX_OUTPUT_TOKENS = 65_536
+/** Reply cap of a member, reasoning included. It never takes more than half of a declared window. */
+export const outputCap = (m?:Pick<Model,"limit">) => m?.limit?.output ??
+  Math.max(1,Math.min(DEFAULT_OUTPUT_TOKENS,Math.floor((m?.limit?.context??Infinity)/2)))
 const MIN_TURN_TOKENS = 1_024
 const MAX_CALLS = 72
 export const MAX_RESERVED_TOKENS = MAX_CALLS * MAX_OUTPUT_TOKENS
@@ -149,7 +152,7 @@ export class RequestScope {
   turnTokens(p:Participant,planned:number):number{
     const calls=Math.max(1,Math.min(planned,this.options.maxCalls-this.#slots))
     const share=Math.floor((this.options.reservedTokens-this.#reserved)/calls)
-    return Math.min(p.model.limit?.output??DEFAULT_OUTPUT_TOKENS,Math.max(MIN_TURN_TOKENS,share))
+    return Math.min(outputCap(p.model),Math.max(MIN_TURN_TOKENS,share))
   }
   summary(){
     return {requestId:this.requestId,phaseAttempts:{...this.#phaseCounts},attempts:this.#attempts,reservedAttempts:this.#slots,reservedTokens:this.#reserved,peakConcurrency:this.#peak,

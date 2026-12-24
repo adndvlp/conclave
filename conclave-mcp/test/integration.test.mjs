@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { runDebate, runBreakingTeams, parseSignal } from "../src/debate.ts"
+import { runDebate, runBreakingTeams } from "../src/debate.ts"
 
 function bot(name, replies) {
   let i = 0
@@ -19,12 +19,6 @@ function bot(name, replies) {
   } }
 }
 
-test("extracts signals by phase", () => {
-  assert.equal(parseSignal("idea\n**SUPPORT:Alpha:clear**", 2).target, "Alpha")
-  assert.equal(parseSignal("SUPPORT:Alpha", 1), null)
-  assert.equal(parseSignal("BREAK:ui:layout:Beta", 1).invites[0], "Beta")
-  assert.equal(parseSignal("BROADCAST:keep headers", 2, true).payload, "keep headers")
-})
 test("endorsed member wins, and total provider failure is not consensus", async () => {
   const win = await runDebate([bot("Alpha", ["PROPOSE:test", "LEAD:tests"]), bot("Beta", ["QUESTION:scope", "SUPPORT:Alpha:evidence"])], "fixture")
   assert.equal(win.implementer.model.id, "Alpha")
