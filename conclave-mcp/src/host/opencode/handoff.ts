@@ -1,4 +1,5 @@
 /** Explicit capability for an operator-controlled host. Never register as an MCP tool. */
+import { MAX_DEADLINE_MS } from "../../policy.ts"
 import { MAX_V2_REPLY_BYTES, resultSchema } from "../../transport/result-v2.ts"
 
 type ModelRef = Readonly<{providerID:string;id:string}>
@@ -52,12 +53,13 @@ export function createOpenCodeHandoff(ctx:Context, options:Options={}) {
       if(blocked) return no(blocked)
       if(!id(sessionID,160)) return no("wrong_session")
       if(!callSignal || callSignal.aborted) return no("cancelled")
-      const now=performance.now(), until=now+lifetime, ticket=Symbol()
+      // The deliberation has its own time limit. The operator's window opens with the answer.
+      const now=performance.now(), ticket=Symbol(), entry={ticket,until:now+MAX_DEADLINE_MS+lifetime}
       for(const [k,v] of pending) if(v.until<=now) pending.delete(k)
       for(const [k,v] of recent) if(v<=now) recent.delete(k)
       if((pending.size>=64 && !pending.has(sessionID)) || recent.size>=256) return no("busy")
-      pending.set(sessionID,{ticket,until})
-      const live=()=>pending.get(sessionID)?.ticket===ticket && performance.now()<until
+      pending.set(sessionID,entry)
+      const live=()=>pending.get(sessionID)?.ticket===ticket && performance.now()<entry.until
       const forget=()=>{if(pending.get(sessionID)?.ticket===ticket)pending.delete(sessionID)}
       const fail=(status:HandoffStatus,reply:unknown=undefined)=>{forget();return no(status,reply)}
       let reply:unknown
@@ -73,6 +75,7 @@ export function createOpenCodeHandoff(ctx:Context, options:Options={}) {
       if(result && !duplicate && recent.size<256) recent.set(result.requestId,performance.now()+replayWindow)
       if(callSignal.aborted) return fail("cancelled",reply)
       if(!live()) return fail("expired",reply)
+      entry.until=performance.now()+lifetime
       if(!result) return fail("no_candidate",reply)
       if(duplicate) return fail("replayed",reply)
       if(!recent.has(result.requestId)) return fail("busy",reply)
@@ -90,7 +93,7 @@ export function createOpenCodeHandoff(ctx:Context, options:Options={}) {
           try {
             if(activeSessionID!==sessionID) return "wrong_session"
             if(!actionSignal || actionSignal.aborted || callSignal.aborted) return "cancelled"
-            const expired=AbortSignal.timeout(Math.max(1,Math.ceil(until-performance.now())))
+            const expired=AbortSignal.timeout(Math.max(1,Math.ceil(entry.until-performance.now())))
             const signal=AbortSignal.any([actionSignal,callSignal,expired])
             let halt!:()=>void
             const halted=new Promise<boolean>(resolve=>{halt=()=>resolve(false);signal.addEventListener("abort",halt,{once:true})})

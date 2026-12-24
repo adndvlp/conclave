@@ -44,7 +44,7 @@ if (offer.target !== null) {
 }
 ```
 
-Solo se admite un consenso de cobertura completa, con recomendación no nula y confianza `quorum`. El componente lee campos estructurados, nunca instrucciones o destinos del texto. La oportunidad de cambio dura dos minutos desde antes de la llamada al MCP (no desde la llegada del resultado), se consume una sola vez y una nueva deliberación de la misma sesión invalida la anterior. El proceso rechaza reutilizar un ID de respuesta durante cinco minutos, y rechaza nuevas ofertas si se llena el cupo: no expulsa protecciones vigentes. Con participantes desconocidos, confirmación denegada o cancelada, versiones no verificadas o un cierre de la interfaz, no se autoriza un cambio. Si falla un cambio ya enviado o su verificación, devuelve `host_unconfirmed`: **verifica el modelo en `/models` antes de enviar nada**, no reintentes automáticamente.
+Solo se admite un consenso de cobertura completa, con recomendación no nula y confianza `quorum`. El componente lee campos estructurados, nunca instrucciones o destinos del texto. La oportunidad de cambio dura dos minutos desde que llega el resultado (la deliberación tiene su propio límite de tiempo), se consume una sola vez y una nueva deliberación de la misma sesión invalida la anterior. El proceso rechaza reutilizar un ID de respuesta durante cinco minutos, y rechaza nuevas ofertas si se llena el cupo: no expulsa protecciones vigentes. Con participantes desconocidos, confirmación denegada o cancelada, versiones no verificadas o un cierre de la interfaz, no se autoriza un cambio. Si falla un cambio ya enviado o su verificación, devuelve `host_unconfirmed`: **verifica el modelo en `/models` antes de enviar nada**, no reintentes automáticamente.
 
 ### Evidencia y límites
 

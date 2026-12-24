@@ -66,10 +66,13 @@ test("M7 direct invocation correlation: same receipt cannot register again in th
   assert.equal(await b.apply("B",sig()),"applied_next_turn")
   assert.deepEqual(r.calls.map(c=>c.sessionID),["B"])
 })
-test("M7 monotonic deadline starts before transport, and approval cannot survive superseding deliberation or cancellation",async t=>{
+test("M7 the operator's window opens with the answer however long it took, and approval cannot survive superseding deliberation or cancellation",async t=>{
   let clock=100
   t.mock.method(performance,"now",()=>clock)
-  const r=rig(),oldReply=reply();r.source(()=>{clock+=120001;return oldReply})
+  const slow=rig();slow.source(()=>{clock+=600_000;return reply()})
+  assert.equal(await (await stage(slow)).apply("session1",sig()),"applied_next_turn")
+  // Past any deadline the server accepts, the answer belongs to no live request.
+  const r=rig(),oldReply=reply();r.source(()=>{clock+=1_020_001;return oldReply})
   assert.equal(await (await stage(r)).apply("session1",sig()),"expired")
   r.source(()=>oldReply);assert.equal(await (await stage(r,"other")).apply("other",sig()),"replayed")
   r.source(()=>reply());const o=await stage(r);clock+=120001;assert.equal(await o.apply("session1",sig()),"expired")
