@@ -84,3 +84,23 @@ y sin contenido; la tarea/contexto solo se suministran como datos en un mensaje
 de usuario. El tamaño real de entrada, contexto, respuesta, transcript y JSON
 serializado se controla por separado. En M4 no cambia el contrato normal de
 seis campos ni se incorpora un nuevo proveedor.
+
+## Después de la revisión 2
+
+Varias reglas descritas arriba cambiaron. Las trazas históricas se conservan;
+las aserciones afirman el comportamiento actual:
+
+- **Consenso:** ya no basta una mayoría externa. El autor debe confirmar su plan
+  con LEAD en la misma ronda, también con tres o más integrantes. Si no lo hace,
+  el plan queda como recomendación provisional. Si lo objeta, queda al final.
+- **Rondas fallidas:** una ronda posterior vacía, caída o cortada por tiempo o
+  presupuesto ya no borra la recomendación anterior. No certifica mayorías nuevas.
+- **Lectura de votos:** `parseSignal` y `buildThreadForModel` ya no existen. Todas
+  las fases usan `src/domain/signal.ts`, y las trazas pasan por `runDebate` y
+  `runBreakingTeams`. `signals.test.mjs` cubre los formatos aceptados y rechazados.
+- **Formación:** cada integrante propone la división completa con SPLIT; BREAK se
+  conserva. Con menos de cuatro integrantes se debate sin gastar una ronda.
+- **Ratificación global:** votan todos los integrantes, no un representante. Un
+  equipo cuenta si aprueban el autor de su plan y la mayoría de sus miembros.
+- **Tokens:** ya no hay reservas fijas de 1.024, 384 y 512. Cada llamada usa el
+  tope del integrante, o una parte del tope explícito de la petición.
