@@ -15,7 +15,7 @@ export type Candidate = {
 export type BallotRound = { round: number; quorum: number; electorate: string[]; votes: Ratification[] }
 export type Coverage = "complete" | "partial" | "failed"
 export type Decision = "consensus" | "best_effort" | "none"
-export type StopReason = "budget_exhausted" | "quorum" | "round_limit" | "no_eligible" | "failed"
+export type StopReason = "budget_exhausted" | "deadline" | "quorum" | "round_limit" | "no_eligible" | "failed"
 
 const signature = /^(?:CONCLAVE_SIGNAL\b|(?:PROPOSE|QUESTION|BUILD|CHALLENGE|SYNTHESIZE|EXTEND|PASS|SUPPORT|ALIGN|LEAD|BROADCAST|BREAK)(?::|$))/
 const bounded = (v: unknown, max: number): v is string =>
@@ -119,8 +119,19 @@ export function resolveRound(roster: readonly Actor[], previous: readonly Propos
   const recommendation: Candidate | null = first ? {
     participantId:first.p.actorId, displayName:actors.find(a=>a.id===first.p.actorId)!.name,
     proposalId:first.p.id, proposal:first.p.text, confidence:first.consensus?"quorum":"provisional",
-    rationale:`${first.supporters.length}/${actors.length} distinct ratifications; quorum ${quorum}.${tied?" Tied; stable proposal ID tie-break.":""}`,
+    rationale:`${first.supporters.length}/${actors.length} distinct ratifications in round ${round}; quorum ${quorum}.${tied?" Tied; stable proposal ID tie-break.":""}`,
   } : null
-  return {proposals, decision, recommendation, tied, orderedIds:[...new Set(ranking.map(r=>r.p.actorId))],
+  return {proposals, decision, recommendation, tied, answered:eligible.size,
+    external:first ? first.score - first.supporters.length : 0, support:first?.supporters.length ?? 0, orderedIds:[...new Set(ranking.map(r=>r.p.actorId))],
     ballots:{round, quorum, electorate, votes} satisfies BallotRound}
+}
+
+type Resolution = ReturnType<typeof resolveRound>
+/** Votes never add up across rounds, but a failed or empty later round must not erase
+ * a better supported recommendation. It is displaced by a consensus, or by a round that
+ * a quorum answered and whose leading plan does not lose its only outside support. */
+export function strongest(standing: Resolution, next: Resolution): Resolution {
+  if (!standing.recommendation || next.decision === "consensus") return next
+  if (!next.recommendation || next.answered < next.ballots.quorum) return standing
+  return next.external > 0 || (standing.external === 0 && next.support > 0) ? next : standing
 }

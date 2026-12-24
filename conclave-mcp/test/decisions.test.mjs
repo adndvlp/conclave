@@ -71,8 +71,29 @@ test("FR04: three actors require two ratifiers; valid proposer response suffices
   assert.deepEqual(yes.ballots.at(-1).votes.map(v=>v.actorId),["p1","p2"])
   const offline=await runDebate(members([["A","PROPOSE:plan",null],["B","PASS","SUPPORT:A:yes"],["C","PASS","ALIGN:A:yes"]]),"fixture")
   assert.equal(offline.coverage,"partial")
-  assert.equal(offline.recommendation,null)
-  assert.equal(offline.decision,"none")
+  assert.deepEqual([offline.decision,offline.recommendation.proposalId,offline.recommendation.confidence],["best_effort","p0:1:1","provisional"])
+})
+
+test("FR05: a failed, empty or weaker later round never erases the best supported plan; a better one replaces it", async () => {
+  const plan=a=>line({type:"PROPOSE",text:"plan "+a}), vote=(type,a)=>line({type,proposalId:a+":1:1",reason:"tested"})
+  const run=third=>runDebate(["p0","p1","p2","p3"].map((id,i)=>({model:{id,name:"M"+i,providerID:"fixture"},async complete(messages){
+    const {round}=JSON.parse(messages[1].content)
+    if(round===1)return plan(id)
+    // p2 has one outside supporter: provisional, below the quorum of three.
+    return round===2 ? id==="p3"?vote("SUPPORT","p2"):vote("LEAD",id) : third(id)
+  }})),"fixture")
+  for(const third of [()=>{throw Error("offline")},()=>"PASS",()=>"no directive",id=>vote("LEAD",id),
+    id=>{if(id!=="p0")throw Error("offline");return vote("SUPPORT","p1")}]) {
+    const r=await run(third)
+    assert.deepEqual([r.decision,r.stopReason,r.recommendation?.proposalId],["best_effort","round_limit","p2:1:1"])
+    assert.match(r.recommendation.rationale,/^2\/4 distinct ratifications in round 2; quorum 3/)
+    assert.equal(r.implementer.model.id,"p2")
+    assert.equal(r.ballots.length,3)
+  }
+  const changed=await run(id=>id==="p3"?vote("SUPPORT","p1"):vote("LEAD",id))
+  assert.deepEqual([changed.decision,changed.recommendation.proposalId],["best_effort","p1:1:1"])
+  const agreed=await run(id=>id==="p0"?vote("LEAD","p0"):vote("SUPPORT","p0"))
+  assert.deepEqual([agreed.decision,agreed.recommendation.proposalId],["consensus","p0:1:1"])
 })
 
 test("T01 legacy colon aliases and ID/name collisions fail closed; exact canonical ids still work", () => {

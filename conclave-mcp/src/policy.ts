@@ -21,6 +21,8 @@ export class Fault extends Error {
     this.retryAfterMs = retryAfterMs
   }
 }
+/** The turn was lost to the shared clock or budget, not to the member's own provider. */
+export const isCut = (r:{error?:ErrorCode}) => r.error==="DEADLINE" || r.error==="BUDGET_EXHAUSTED"
 export const failureCode = (e:unknown): ErrorCode => e instanceof Fault ? e.code : "PROVIDER_FAILED"
 
 export const utf8Bytes = (s:string) => Buffer.byteLength(s,"utf8")
@@ -127,7 +129,7 @@ export class RequestScope {
     try { this.#event?.({type,requestId:this.requestId,phase:this.#phase,round:this.#round,offsetMs:Math.max(0,this.#now()-this.startedAt),attempt,code,participantId}) } catch { /* diagnostics are optional */ }
   }
   phaseStarted(phase:Phase,round:number){
-    this.check();this.#phase=phase;this.#round=round;this.#emit("phase_started")
+    this.#phase=phase;this.#round=round;this.#emit("phase_started")
   }
   roundFinished(){this.#emit("round_finished")}
   rejected(code:ErrorCode){this.#emit("vote_rejected",undefined,code)}
@@ -135,7 +137,12 @@ export class RequestScope {
     if(this.#now()>=this.deadlineAtMs && !this.#controller.signal.aborted) this.#controller.abort(new Fault("DEADLINE"))
     if(this.signal.aborted || this.#closed) throw new Fault(this.signal.reason instanceof Fault && this.signal.reason.code==="DEADLINE"?"DEADLINE":"CANCELLED")
   }
-  get exhausted(){ return this.#exhausted }
+  /** Why no further work may start, or null. Time and budget end the deliberation with
+   * whatever it already decided; a host cancellation throws because nobody is waiting. */
+  halted():"deadline"|"budget_exhausted"|null{
+    try{this.check()}catch(e){if(failureCode(e)==="DEADLINE")return "deadline";throw e}
+    return this.#exhausted?"budget_exhausted":null
+  }
   /** Output cap for one turn when `planned` calls (this phase included) are still ahead.
    * An explicit budget is split evenly so that it lasts until the end of the plan; the
    * floor stops it from degrading into replies too short to contain a vote. */

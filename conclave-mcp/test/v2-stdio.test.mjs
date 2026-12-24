@@ -166,6 +166,18 @@ test("M5 stdio: v2 error envelopes for request deadline and zero-call credit exh
   assert.equal(f.requests.length,2)
 })
 
+test("FR05 stdio: a deadline after a finished round returns the provisional plan through both tools; progress is opt-in",async t=>{
+  const f=await fixture(t,{policy:{deadlineMs:1500,providerTimeoutMs:5000}}),seen=[]
+  const r=wire(f,await f.call(V2,"stall-late",{},{onprogress:p=>seen.push(p)}))
+  assert.deepEqual(tuple(r),["partial","best_effort","deadline",false])
+  assert.deepEqual([r.recommendation.proposal,r.recommendation.confidence],["retain the verified plan","provisional"])
+  assert.deepEqual(seen,[{progress:1,message:"debate round 1 finished"},{progress:2,message:"debate round 2 finished"}])
+  const old=await f.call(LEGACY,"stall-late")
+  assert.notEqual(old.isError,true)
+  const text=JSON.parse(old.content[0].text)
+  assert.deepEqual([text.recommended,text.converged],["Alpha",false])
+})
+
 test("M5 stdio: request validation and bad config still give a typed, redacted result without starting a model",async t=>{
   const f=await fixture(t)
   for(const args of [{mode:"debate"},{task:"fixture",mode:"unsupported"}]){

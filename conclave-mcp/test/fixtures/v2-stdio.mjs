@@ -41,6 +41,7 @@ export async function fixture(t, {n=2, policy={}}={}) {
         res.once("close",()=>{ if(++h.closed===n) h.ended.resolve() })
         return
       }
+      if(kind==="stall-late" && fields.round===2) return // until the deadline closes it
       if(kind==="outage" || (kind==="partial-best" && i===1) || (kind==="partial-quorum" && i===2)) {
         res.writeHead(503).end("synthetic-private-provider-diagnostic"); return
       }

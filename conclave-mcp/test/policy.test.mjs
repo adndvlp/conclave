@@ -56,6 +56,7 @@ test("T06: one ledger covers formation + flat fallback, all local teams + global
   await using("subteams",{maxCalls:3,reservedTokens:3*1024},async scope=>{
     const r=await split(fallback,scope)
     assert.deepEqual([r.effectiveMode,r.stopReason,r.rounds,r.converged],["debate","budget_exhausted",1,false])
+    assert.deepEqual([r.recommendation.proposal,r.recommendation.confidence],["a","provisional"])
     assert.deepEqual(scope.summary().phaseAttempts,{formation:2,debate:1})
     assert.equal(scope.summary().reservedTokens,3*1024)
   })
@@ -63,7 +64,8 @@ test("T06: one ledger covers formation + flat fallback, all local teams + global
   // Formation, both first local rounds, first global round, then just A+B locally.
   await using("subteams",{maxCalls:14,parallel:1,reservedTokens:65536},async scope=>{
     const r=await split(bots,scope)
-    assert.deepEqual([r.effectiveMode,r.stopReason,r.converged,r.recommendation],["subteams","budget_exhausted",false,null])
+    assert.deepEqual([r.effectiveMode,r.stopReason,r.converged,r.recommendation.confidence],["subteams","budget_exhausted",false,"provisional"])
+    assert.deepEqual(JSON.parse(r.recommendation.proposal).map(t=>t.candidate.text),["logic plan","docs plan"])
     assert.deepEqual(scope.summary().phaseAttempts,{formation:4,local:6,global:4})
     assert.equal(scope.summary().peakConcurrency,1)
     assert.equal(r.uncoveredTeams.length,2)
@@ -73,6 +75,46 @@ test("T06: one ledger covers formation + flat fallback, all local teams + global
     const r=await flat(["A","B"].map(id=>who(id,async()=>{calls++;return "PASS"})),scope)
     assert.equal(calls,0);assert.equal(r.stopReason,"budget_exhausted");assert.equal(r.coverage,"partial")
     assert.deepEqual([scope.summary().reservedTokens,scope.summary().attempts],[0,0])
+  })
+})
+test("FR05: a deadline keeps what was already decided, certifies nothing new, and is an error only with nothing to show",async()=>{
+  const stall=(o)=>new Promise((_,reject)=>o.signal.addEventListener("abort",()=>reject(o.signal.reason),{once:true}))
+  const bots=(until,late=()=>true)=>["A","B","C"].map(id=>who(id,async(messages,o)=>{
+    const {round}=JSON.parse(messages[1].content)
+    if(round>until&&late(id))return stall(o)
+    if(round===1)return "PROPOSE:plan "+id
+    return round===2&&id!=="B"?"LEAD:mine":id==="A"?"LEAD:mine":"SUPPORT:A:agreed"
+  }))
+  await using("debate",{deadlineMs:250,providerTimeoutMs:5000},async s=>{
+    const r=await flat(bots(3),s)
+    assert.deepEqual([r.decision,r.stopReason,r.recommendation.proposal],["consensus","quorum","plan A"],"a finished quorum does not depend on the clock")
+  })
+  await using("debate",{deadlineMs:250,providerTimeoutMs:5000},async s=>{
+    const r=await flat(bots(1),s)
+    assert.deepEqual([r.decision,r.coverage,r.stopReason,r.converged,r.recommendation.confidence],["best_effort","partial","deadline",false,"provisional"])
+    assert.deepEqual(r.failures.map(f=>[f.round,f.code]),[[2,"DEADLINE"],[2,"DEADLINE"],[2,"DEADLINE"]])
+  })
+  // Two of three votes arrived: visible evidence, but an interrupted round never certifies.
+  await using("debate",{deadlineMs:250,providerTimeoutMs:5000},async s=>{
+    const r=await flat(bots(1,id=>id==="C"),s)
+    assert.deepEqual([r.decision,r.stopReason,r.recommendation.proposal,r.ballots.at(-1).votes.length],["best_effort","deadline","plan A",2])
+  })
+  await using("debate",{deadlineMs:60,providerTimeoutMs:5000},s=>assert.rejects(flat(bots(0),s),{code:"DEADLINE"}))
+  const host=new AbortController()
+  await using("debate",{},async s=>{
+    const waiting=flat(bots(1),s);setTimeout(()=>host.abort(),60)
+    await assert.rejects(waiting,{code:"CANCELLED"})
+  },{signal:host.signal})
+  // Subteams: local plans survive a deadline in the next phase.
+  const script=coordinated(confirm)
+  await using("subteams",{deadlineMs:300,providerTimeoutMs:5000},async s=>{
+    const r=await split(script.map(([id,reply],i)=>who("p"+i,async(messages,o)=>{
+      const data=JSON.parse(messages[1].content)
+      return data.phase==="global"?stall(o):reply(data)
+    })),s)
+    assert.deepEqual([r.decision,r.coverage,r.stopReason,r.converged],["best_effort","partial","deadline",false])
+    assert.match(r.recommendation.proposal,/logic plan/);assert.match(r.recommendation.proposal,/docs plan/)
+    assert.match(r.recommendation.proposalId,/^synthesis:1:[0-9a-f]{64}$/)
   })
 })
 test("T06: the provider timeout follows the deadline unless it is set",async()=>{

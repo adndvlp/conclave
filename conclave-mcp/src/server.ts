@@ -7,7 +7,7 @@ import { loadConfig } from "./config.ts"
 import { runBreakingTeams, runDebate } from "./debate.ts"
 import { Fault, MAX_DEADLINE_MS, RequestScope, failureCode, truncateUtf8 } from "./policy.ts"
 
-import type { ErrorCode } from "./policy.ts"
+import type { ErrorCode, PolicyEvent } from "./policy.ts"
 import { errorV2, projectV2, resultSchema, traceCollector } from "./transport/result-v2.ts"
 import type { Context, Mode } from "./transport/result-v2.ts"
 
@@ -42,7 +42,10 @@ const tool = {
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 } as const
 
-async function deliberate(version:1|2, {task,context,mode}:{task:string;context?:string;mode?:Mode}, signal:AbortSignal) {
+type Extra = { signal:AbortSignal; _meta?:{progressToken?:string|number}
+  sendNotification:(n:{method:"notifications/progress";params:{progressToken:string|number;progress:number;message:string}})=>Promise<void> }
+
+async function deliberate(version:1|2, {task,context,mode}:{task:string;context?:string;mode?:Mode}, {signal,_meta,sendNotification}:Extra) {
   const requested=mode??"debate", startedAt=performance.now()
   const state:Context={requested,requestId:crypto.randomUUID(),startedAt,planned:0,log:traceCollector()}
   const reject = (code:ErrorCode,message:string) => version===1 ? toolError(code,message) : errorV2(state,code,message)
@@ -50,6 +53,15 @@ async function deliberate(version:1|2, {task,context,mode}:{task:string;context?
   if (Buffer.byteLength(task) + Buffer.byteLength(context ?? "") > 32 * 1024)
     return reject("INVALID_INPUT", "Task and context exceed the byte limit.")
 
+  // Opt-in by the client: a host may extend its own timeout while rounds keep finishing.
+  // Only the phase and round number leave through this channel.
+  const progressToken = _meta?.progressToken
+  let progress = 0
+  const event = (e:PolicyEvent) => {
+    if (version===2) state.log.event(e)
+    if (progressToken !== undefined && e.type==="round_finished" && !signal.aborted)
+      void sendNotification({method:"notifications/progress",params:{progressToken,progress:++progress,message:`${e.phase} round ${e.round} finished`}}).catch(()=>{})
+  }
   busy = true
   const hardLimit = new AbortController()
   // Config may choose a shorter duration; elapsed time loading it counts toward that deadline.
@@ -63,7 +75,7 @@ async function deliberate(version:1|2, {task,context,mode}:{task:string;context?
     outer.throwIfAborted()
     for (const warning of cfg.warnings) warnOnce(warning)
     state.planned = cfg.rounds
-    scope = state.scope = new RequestScope(requested, cfg.policy, outer, startedAt, version===2 ? {event:state.log.event} : {})
+    scope = state.scope = new RequestScope(requested, cfg.policy, outer, startedAt, {event})
     scope.check()
     const trust = parseSecretOrigins(process.env.CONCLAVE_SECRET_ORIGINS)
     const participants = cfg.members.map(member => createParticipant(member, name => process.env[name], trust))
@@ -78,10 +90,10 @@ async function deliberate(version:1|2, {task,context,mode}:{task:string;context?
     const result = requested === "subteams"
       ? await runBreakingTeams(participants, task, "", cfg.rounds, 2, cfg.maxSubTeams, 1, undefined, undefined, scope.signal, cfg.maxGlobalRounds, scope, context)
       : await runDebate(participants, task, "", cfg.rounds, 2, 1, 1, undefined, undefined, scope.signal, scope, context)
-    scope.check()
+    scope.halted() // a deadline keeps the result it could still reach; a cancellation does not
     if (version===2) {
       await scope.drain()
-      scope.check()
+      scope.halted()
       scope.dispose() // record terminal event before producing the public trace
       return projectV2(state,result)
     }
@@ -127,10 +139,10 @@ async function deliberate(version:1|2, {task,context,mode}:{task:string;context?
     }
   }
 }
-server.registerTool("deliberate",tool,(args,{signal})=>deliberate(1,args,signal))
+server.registerTool("deliberate",tool,(args,extra)=>deliberate(1,args,extra))
 server.registerTool("deliberate_v2",{...tool,outputSchema:resultSchema,
   description:tool.description+" Use this instead of deliberate for versioned evidence, budgets and outcome. Do not call both for the same task."
-},(args,{signal})=>deliberate(2,args,signal))
+},(args,extra)=>deliberate(2,args,extra))
 
 // SDK stdio handles data/error, but EOF is not a protocol message. A host that
 // closes its write pipe must not leave a debate (or a provider connection) alive.

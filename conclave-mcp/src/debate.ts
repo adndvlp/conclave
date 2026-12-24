@@ -1,11 +1,11 @@
 import { publicDescriptor } from "./domain/descriptor.ts"
-import { compareId, readBallot, resolveRound } from "./domain/ballot.ts"
+import { compareId, readBallot, resolveRound, strongest } from "./domain/ballot.ts"
 import type { BallotRound, Candidate, Coverage, Decision, Proposal, StopReason, Turn } from "./domain/ballot.ts"
 import { coordinateTeams } from "./engine/subteams.ts"
 import type { SubTeam } from "./schema.ts"
 import type { ModelMessage, Participant } from "./schema.ts"
 
-import { Fault, RequestScope, failureCode, utf8Bytes } from "./policy.ts"
+import { Fault, RequestScope, failureCode, isCut, utf8Bytes } from "./policy.ts"
 import type { ErrorCode } from "./policy.ts"
 import { prompt, ROSTER_NOTE, transcriptTracker } from "./prompts.ts"
 export { buildThreadForModel } from "./prompts.ts"
@@ -143,7 +143,6 @@ export async function runDebate(
   // An injected scope owns cancellation and cleanup. Never silently ignore a
   // different host signal supplied alongside that scope.
   if(signal && signal!==scope.signal)throw new Fault("INVALID_INPUT")
-  scope.check()
   if(!Number.isInteger(maxRounds)||maxRounds<2||maxRounds>4||!Number.isInteger(minRounds)||minRounds<2||minRounds>maxRounds||
     !Number.isInteger(maxExtensions)||maxExtensions<0||maxExtensions>1||roundExtension!==1) throw new Fault("INVALID_INPUT")
   validateTask(task,context)
@@ -158,12 +157,12 @@ export async function runDebate(
   let dynamicMax = maxRounds
   let usableTurns = 0
   let proposals: Proposal[] = []
-  let result = resolveRound(roster, proposals, [], 0, false)
+  let best = resolveRound(roster, proposals, [], 0, false)
+  let stopped = scope.halted()
   const failures: DebateResult["failures"] = []
   const ballots: BallotRound[] = []
   const considerations: DebateResult["considerations"] = []
-  for (let round = 1; round <= dynamicMax; round++) {
-    scope.check()
+  for (let round = 1; round <= dynamicMax && !stopped; round++) {
     scope.phaseStarted("debate",round)
     rounds = round
     const visible = proposals
@@ -179,7 +178,9 @@ export async function runDebate(
       return callParticipant(p, messages, {scope,round,maxOutputTokens:scope.turnTokens(p,team.length*(dynamicMax-round+1)),
         onChunk:onParticipantChunk ? (name,text)=>onParticipantChunk(name,text,round) : undefined})
     }))
-    scope.check()
+    const halted = scope.halted()
+    // Members lost their turn to the clock or the budget: keep the evidence, certify nothing.
+    const cut = results.some(isCut)
     const turns: Turn[] = []
     const progress: RoundSignal[] = []
     for (const r of results) {
@@ -198,24 +199,29 @@ export async function runDebate(
       progress.push({model:name,signal:label,text:r.text})
       thread = history.append(thread,failed ? `\n[${name} ERROR:${r.error}] (skipped this round)\n` : `\n[${name}]: ${r.text}\n`)
     }
-    result = resolveRound(roster, visible, turns, round, round >= minRounds && !scope.exhausted)
+    const result = resolveRound(roster, visible, turns, round, round >= minRounds && !cut)
+    best = strongest(best, result)
     proposals = result.proposals
     ballots.push(result.ballots)
     scope.roundFinished()
     if (onProgress) await onProgress(round,dynamicMax,progress)
-    scope.check()
-    if (scope.exhausted || result.decision === "consensus") break
+    if (cut) stopped = halted
+    if (cut || result.decision === "consensus") break
     if (turns.filter(t=>t.signal?.type==="EXTEND").length >= result.ballots.quorum && extensions < maxExtensions && dynamicMax < 4) {
       dynamicMax = Math.min(4, dynamicMax + roundExtension)
       extensions++
     }
+    if (round < dynamicMax) stopped = scope.halted()
   }
-  const coverage: Coverage = scope.exhausted ? "partial" : usableTurns === 0 ? "failed" : failures.length ? "partial" : "complete"
-  const stopReason: StopReason = scope.exhausted ? "budget_exhausted" : result.decision === "consensus" ? "quorum" : coverage === "failed" ? "failed" :
-    result.recommendation ? "round_limit" : "no_eligible"
-  return { decision: result.decision, coverage, stopReason, recommendation: result.recommendation, tied: result.tied,
-    proposals, ballots, considerations, failures, implementer: team.find(p=>p.model.id===result.recommendation?.participantId) ?? null,
-    orderedParticipants: result.orderedIds.map(id=>team.find(p=>p.model.id===id)!), converged: result.decision==="consensus",
+  // Out of time with nothing to recommend is an error, not an empty decision.
+  if (stopped === "deadline" && !best.recommendation) scope.check()
+  scope.halted() // a host that cancelled during the last callback gets no result
+  const coverage: Coverage = stopped ? "partial" : usableTurns === 0 ? "failed" : failures.length ? "partial" : "complete"
+  const stopReason: StopReason = stopped ?? (best.decision === "consensus" ? "quorum" : coverage === "failed" ? "failed" :
+    best.recommendation ? "round_limit" : "no_eligible")
+  return { decision: best.decision, coverage, stopReason, recommendation: best.recommendation, tied: best.tied,
+    proposals, ballots, considerations, failures, implementer: team.find(p=>p.model.id===best.recommendation?.participantId) ?? null,
+    orderedParticipants: best.orderedIds.map(id=>team.find(p=>p.model.id===id)!), converged: best.decision==="consensus",
     ...history.finish(thread), rounds, extensions }
 
 }
@@ -232,7 +238,7 @@ export async function runBreakingTeams(
     finally{await own.drain();own.dispose()}
   }
   if(signal && signal!==scope.signal)throw new Fault("INVALID_INPUT")
-  scope.check()
+  scope.halted()
   validateTask(task,context)
   validateParticipants(participants)
   return coordinateTeams({participants,task,initialThread,maxRounds,minRounds,maxSubTeams,globalRoundInterval,maxGlobalRounds,
