@@ -38,16 +38,19 @@ export function allowedAddress(ip: string, dest: Destination): boolean {
   return true
 }
 
-export function destination(endpoint: string, allowPrivateNetwork = false): Destination {
+export function destination(endpoint: string, allowPrivateNetwork = false, field = "endpoint"): Destination {
+  const invalid = (reason: string) => new Fault("INVALID_CONFIG", { detail: `${field} ${reason}` })
+  const shape = "must be an absolute http(s) URL without credentials, query, fragment or spaces"
   if (typeof endpoint !== "string" || endpoint.length > 2048 || /[?#\\\u0000-\u0020\u007f]/.test(endpoint) ||
-      !/^https?:\/\//i.test(endpoint) || endpoint.split("://")[1]?.split("/")[0]?.includes("@")) throw new Fault("INVALID_CONFIG")
+      !/^https?:\/\//i.test(endpoint) || endpoint.split("://")[1]?.split("/")[0]?.includes("@")) throw invalid(shape)
   let url: URL
-  try { url = new URL(endpoint) } catch { throw new Fault("INVALID_CONFIG") }
+  try { url = new URL(endpoint) } catch { throw invalid(shape) }
   const host = bare(url.hostname)
-  if (!host || url.username || url.password || metadataNames.has(host.replace(/\.$/, "")) ||
-      (url.protocol !== "https:" && !(url.protocol === "http:" && explicitLoopback(host)))) throw new Fault("INVALID_CONFIG")
+  if (!host || url.username || url.password) throw invalid(shape)
+  if (metadataNames.has(host.replace(/\.$/, ""))) throw invalid("is a cloud metadata service")
+  if (url.protocol !== "https:" && !explicitLoopback(host)) throw invalid("must use https; http is only for localhost")
   const dest = { url, allowPrivateNetwork }
-  if (isIP(host) && !allowedAddress(host, dest)) throw new Fault("INVALID_CONFIG")
+  if (isIP(host) && !allowedAddress(host, dest)) throw invalid("is a reserved address, or a private one without allowPrivateNetwork")
   return dest
 }
 

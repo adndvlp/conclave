@@ -71,13 +71,13 @@ test("T06: a partially affordable snapshot reserves before scheduling, counts no
   }
 })
 test("T06: one ledger covers formation + flat fallback, all local teams + global synthesizers and output credits",async()=>{
-  const fallback=members([["A","PASS","PROPOSE:a","LEAD:ok"],["B","PASS","PROPOSE:b","SUPPORT:A:ok"]])
-  await using("subteams",{maxCalls:3,reservedTokens:3*1024},async scope=>{
+  const fallback=members([["A","PASS","PROPOSE:a","LEAD:ok"],["B","PASS","PROPOSE:b","SUPPORT:A:ok"],["C","PASS"],["D","PASS"]])
+  await using("subteams",{maxCalls:5,reservedTokens:5*1024},async scope=>{
     const r=await split(fallback,scope)
     assert.deepEqual([r.effectiveMode,r.stopReason,r.rounds,r.converged],["debate","budget_exhausted",1,false])
     assert.deepEqual([r.recommendation.proposal,r.recommendation.confidence],["a","provisional"])
-    assert.deepEqual(scope.summary().phaseAttempts,{formation:2,debate:1})
-    assert.equal(scope.summary().reservedTokens,3*1024)
+    assert.deepEqual(scope.summary().phaseAttempts,{formation:4,debate:1})
+    assert.equal(scope.summary().reservedTokens,5*1024)
   })
   const bots=members(coordinated(confirm))
   // Formation, both first local rounds, first global round, then just A+B locally.
@@ -179,7 +179,7 @@ test("T06/T07: retry only explicit transient failures, at most once, each attemp
     })
   }
   await using("debate",{retries:1,deadlineMs:400},async s=>{
-    const p=who("A",async()=>{throw new Fault("PROVIDER_RATE_LIMIT",4500)})
+    const p=who("A",async()=>{throw new Fault("PROVIDER_RATE_LIMIT",{retryAfterMs:4500})})
     await assert.rejects(s.complete(p,[],10),{code:"PROVIDER_RATE_LIMIT"})
     assert.equal(s.summary().attempts,1)
   })
@@ -250,7 +250,7 @@ test("FR09/10: synthetic exceptions never leak text to events or transcript; unt
 test("T05: full UTF-8 task+context allowance is preserved with separate labels, one extra byte rejects before providers",async()=>{
   const task="a".repeat(8000),context="界".repeat(8256) // 8,000 + 24,768 = 32 KiB
   const seen=[]
-  const bots=["A","B"].map(id=>who(id,async msgs=>{
+  const bots=["A","B","C","D"].map(id=>who(id,async msgs=>{
     const data=JSON.parse(msgs[1].content)
     seen.push([data.task.length,Buffer.byteLength(data.context)])
     return data.phase==="formation"?"PASS":data.round===1?"PROPOSE:one":id==="A"?"LEAD:ok":"SUPPORT:A:ok"
@@ -258,7 +258,7 @@ test("T05: full UTF-8 task+context allowance is preserved with separate labels, 
   await using("subteams",{},async s=>{
     const result=await runBreakingTeams(bots,task,"",3,2,3,1,undefined,undefined,s.signal,2,s,context)
     assert.equal(result.converged,true)
-    assert.equal(seen.length,6)
+    assert.equal(seen.length,12)
     assert.ok(seen.every(v=>v[0]===8000&&v[1]===24768))
   })
   await using("debate",{},async s=>{
@@ -276,7 +276,7 @@ test("T06: delayed timeout timers or cancellation during Retry-After cannot star
   },{start:10,hooks:{now:()=>now}})
   const abort=new AbortController(),failed=Promise.withResolvers()
   await using("debate",{retries:1},async s=>{
-    const error=s.complete(who("A",async()=>{throw new Fault("PROVIDER_RATE_LIMIT",5000)}),[],1)
+    const error=s.complete(who("A",async()=>{throw new Fault("PROVIDER_RATE_LIMIT",{retryAfterMs:5000})}),[],1)
     await failed.promise
     await new Promise(resolve=>setImmediate(resolve))
     assert.equal(s.summary().reservedAttempts,2)

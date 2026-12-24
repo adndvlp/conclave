@@ -8,6 +8,7 @@ import { runBreakingTeams, runDebate } from "./debate.ts"
 import { Fault, MAX_DEADLINE_MS, RequestScope, failureCode, truncateUtf8 } from "./policy.ts"
 
 import type { ErrorCode, PolicyEvent } from "./policy.ts"
+import { providersFailed, requestFailed } from "./transport/errors.ts"
 import { errorV2, projectV2, resultSchema, traceCollector } from "./transport/result-v2.ts"
 import type { Context, Mode } from "./transport/result-v2.ts"
 
@@ -83,7 +84,8 @@ async function deliberate(version:1|2, {task,context,mode}:{task:string;context?
     // URL.origin canonically compares scheme + host + effective port, not path.
     const origins = new Set(cfg.members.map(member => new URL(member.endpoint).origin))
     if (approvedOrigins) {
-      for (const origin of origins) if (!approvedOrigins.has(origin)) throw new Fault("INVALID_CONFIG")
+      for (const origin of origins) if (!approvedOrigins.has(origin))
+        throw new Fault("INVALID_CONFIG", { detail: "an endpoint has an origin that was not in the file when the server started; restart the server to accept it" })
     } else {
       approvedOrigins = origins
     }
@@ -100,7 +102,7 @@ async function deliberate(version:1|2, {task,context,mode}:{task:string;context?
     if (!result.implementer) {
       const code = result.stopReason === "budget_exhausted" ? "BUDGET_EXHAUSTED" :
         result.coverage === "failed" ? "PROVIDERS_FAILED" : "NO_QUORUM"
-      return toolError(code, "No eligible Conclave recommendation.")
+      return toolError(code, code === "PROVIDERS_FAILED" ? providersFailed(result.failures) : "No eligible Conclave recommendation.")
     }
     const marker = "[Earlier transcript truncated]\n"
     const transcript = truncateUtf8(result.thread, 24_000, marker)
@@ -128,7 +130,7 @@ async function deliberate(version:1|2, {task,context,mode}:{task:string;context?
     const code = hardLimit.signal.aborted ? "DEADLINE" :
       outer.aborted ? "CANCELLED" : err instanceof Fault ? failureCode(err) : "INTERNAL"
     if (scope && version===2) { await scope.drain(); scope.dispose() }
-    return reject(code, "Conclave could not complete the request.")
+    return reject(code, requestFailed(code, err instanceof Fault ? err.detail : undefined))
   } finally {
     try {
       await scope?.drain()

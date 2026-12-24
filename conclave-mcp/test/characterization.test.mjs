@@ -89,7 +89,7 @@ test("KEEP T04: two invited teams approve internally and explicitly ratify the p
 
 test("FIXED [M3] T04: explicit fallback preserves the formation transcript", async () => {
   const r = await runBreakingTeams(members([["Alpha", "BREAK:x:formation-marker:p1", "PROPOSE:a", "LEAD:tested"],
-    ["Beta", "PASS", "PROPOSE:b", "SUPPORT:Alpha:yes"]]), "fixture")
+    ["Beta", "PASS", "PROPOSE:b", "SUPPORT:Alpha:yes"], ["Gamma", "PASS", "PASS", "SUPPORT:Alpha:yes"], ["Delta", "PASS"]]), "fixture")
   assert.deepEqual([r.requestedMode,r.effectiveMode,r.fallbackReason,r.globalRounds],["subteams","debate","no_split_majority",0])
   assert.equal(r.subTeams.length,0)
   assert.equal(r.converged,true)

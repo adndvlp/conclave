@@ -4,20 +4,24 @@ import type { Model } from "../schema.ts"
 import { declaredCapabilities } from "../domain/descriptor.ts"
 import { DEFAULT_OUTPUT_TOKENS, Fault, MAX_OUTPUT_TOKENS } from "../policy.ts"
 import { destination } from "./endpoint.ts"
-import { checkSecretOrigin, type SecretOrigins } from "./secret-origins.ts"
+import { secretOriginProblem, type SecretOrigins } from "./secret-origins.ts"
 
 export type SecretLookup = (name:string)=>string|undefined
+/** IDs are validated, already public in every result and never secret. */
+export const memberFault=(m:MemberConfig,reason:string)=>new Fault("INVALID_CONFIG",{detail:`member ${m.id}: ${reason}`})
 export function prepareProfile(m:MemberConfig, lookupSecret:SecretLookup, grants?:SecretOrigins) {
-  const dest=destination(m.endpoint,m.allowPrivateNetwork)
+  const dest=destination(m.endpoint,m.allowPrivateNetwork,`member ${m.id}: endpoint`)
   // A native format must not relabel a different vendor's built-in key. The
   // historical Chat-compatible profile still works on opted-in compatible services.
   if (m.secretRef !== undefined) {
     if (m.adapter!=="openai-compatible" && !m.secretRef.startsWith("CONCLAVE_") &&
-        m.secretRef!==(m.adapter==="anthropic"?"ANTHROPIC_API_KEY":"GEMINI_API_KEY")) throw new Fault("INVALID_CONFIG")
-    checkSecretOrigin(m.secretRef, dest.url.origin, grants)
+        m.secretRef!==(m.adapter==="anthropic"?"ANTHROPIC_API_KEY":"GEMINI_API_KEY")) throw memberFault(m,"secretRef must be this adapter's own provider key or CONCLAVE_KEY_*")
+    const problem=secretOriginProblem(m.secretRef, dest.url.origin, grants)
+    if(problem) throw memberFault(m,problem)
   }
   const key=m.secretRef ? lookupSecret(m.secretRef) : undefined
-  if(m.secretRef && (!key || key.length>4096 || !/^[\x21-\x7e]+$/.test(key))) throw new Fault("INVALID_CONFIG")
+  if(m.secretRef && !key) throw memberFault(m,"the variable named in secretRef is not set in the environment of the Conclave server")
+  if(key && (key.length>4096 || !/^[\x21-\x7e]+$/.test(key))) throw memberFault(m,"the variable named in secretRef has spaces, line breaks or other characters no key has")
   const capabilities=declaredCapabilities(m.capabilities)
   // An unversioned endpoint may be a small local server that rejects large caps.
   // A declared reasoning model needs room to think before it writes its ballot.

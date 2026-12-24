@@ -6,6 +6,7 @@ import type { BreakingTeamsResult, DebateResult } from "../debate.ts"
 import { clip } from "../domain/ballot.ts"
 import { ERROR_CODES, Fault, MAX_RESERVED_TOKENS, truncateUtf8 } from "../policy.ts"
 import type { ErrorCode, PolicyEvent, RequestScope } from "../policy.ts"
+import { providersFailed } from "./errors.ts"
 
 const strings = (max:number) => z.string().max(max)
 const integer = (max:number) => z.number().int().min(0).max(max)
@@ -31,7 +32,7 @@ const candidate = z.strictObject({participantId:id,displayName:strings(144),prop
 const proposal = z.strictObject({proposalId,participantId:id,round:integer(4),teamId:id.optional(),text:strings(4000)})
 const consideration = z.strictObject({participantId:id,phase,round:integer(4),teamId:id.optional(),proposalId:proposalId.optional(),
   kind:z.enum(["QUESTION","CHALLENGE","BUILD","SYNTHESIZE","EXTEND","BROADCAST"]),text:strings(1000)})
-const failure = z.strictObject({participantId:id,phase,round:integer(4),code,teamId:id.optional()})
+const failure = z.strictObject({participantId:id,phase,round:integer(4),code,status:integer(999).optional(),teamId:id.optional()})
 export const resultSchema = z.strictObject({
   schemaVersion:z.literal(2),requestId:z.uuid(),requestedMode:mode,effectiveMode:mode.nullable(),
   coverage:z.enum(["complete","partial","failed"]),decision:z.enum(["consensus","best_effort","none"]),
@@ -43,9 +44,9 @@ export const resultSchema = z.strictObject({
     peakConcurrency:integer(8),usageReports:integer(72),observedTokens:z.number().int().nonnegative().optional()}),
   subteams:z.array(z.strictObject({id,focus:strings(400),name:strings(64),status:z.enum(["working","done","blocked"]),
     memberIds:z.array(id).min(2).max(8)})).max(4),
-  fallbackReason:z.enum(["no_split_majority","invalid_team_count","conflicting_focus","conflicting_invites","undersized_team"]).nullable(),
+  fallbackReason:z.enum(["no_split_majority","invalid_team_count","conflicting_focus","conflicting_invites","undersized_team","too_few_members"]).nullable(),
   trace:z.array(traceEntry).max(256),transcript:strings(24_000),truncated:z.boolean(),
-  error:z.strictObject({code,message:strings(128)}).nullable(),
+  error:z.strictObject({code,message:strings(4096)}).nullable(),
 })
 type V2 = z.infer<typeof resultSchema>
 export type Mode = z.infer<typeof mode>
@@ -107,11 +108,11 @@ export function projectV2(c:Context,r:Result) {
   data.recommendation=rec&&{participantId:rec.participantId,displayName:rec.displayName,proposalId:rec.proposalId,
     proposal:rec.proposal,rationale:rec.rationale,confidence:rec.confidence}
   data.rounds={planned:c.planned,run:r.rounds,global:teams?.globalRounds??0}
-  data.failures=r.failures.map(f=>({participantId:f.participantId,round:f.round,code:f.code,
+  data.failures=r.failures.map(f=>({participantId:f.participantId,round:f.round,code:f.code,...(f.status===undefined?{}:{status:f.status}),
     phase:"phase" in f?f.phase:"debate",...("teamId" in f && f.teamId ? {teamId:f.teamId} : {})}))
   if (teams) {
     const f=teams.formationBallot
-    data.ballots.push({phase:"formation",round:f.round,eligible:f.electorate,quorum:f.quorum,
+    if(f) data.ballots.push({phase:"formation",round:f.round,eligible:f.electorate,quorum:f.quorum,
       votes:f.votes.map(v=>({kind:"split",actorId:v.actorId,team:v.team}))})
     data.subteams=teams.subTeams.map(t=>({id:t.id,name:t.name,focus:t.focus,status:t.status,memberIds:t.memberIDs}))
   }
@@ -130,7 +131,7 @@ export function projectV2(c:Context,r:Result) {
     const effectiveFailures=data.failures.filter(f=>f.phase!=="formation")
     data.error=effectiveFailures.length && effectiveFailures.every(f=>f.code==="INVALID_SIGNAL") ?
       {code:"INVALID_SIGNAL",message:"No participant provided a usable deliberation signal."} :
-      {code:"PROVIDERS_FAILED",message:"No participant could complete the deliberation."}
+      {code:"PROVIDERS_FAILED",message:providersFailed(data.failures)}
   }
   else if(!rec && r.stopReason==="budget_exhausted") data.error={code:"BUDGET_EXHAUSTED",message:"The budget ended without an eligible recommendation."}
   data.transcript=r.thread

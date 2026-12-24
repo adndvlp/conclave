@@ -1,8 +1,9 @@
 import type { GeminiConfig } from "../config.ts"
 import { Fault } from "../policy.ts"
 import type { ModelMessage, Participant } from "../schema.ts"
+import { destination } from "./endpoint.ts"
 import { postJson } from "./http-json.ts"
-import { assertOutputLimit, checkedText, prepareProfile, tokenCount } from "./profile.ts"
+import { assertOutputLimit, checkedText, memberFault, prepareProfile, tokenCount } from "./profile.ts"
 import type { SecretOrigins } from "./secret-origins.ts"
 
 // Text-only, non-streaming Gemini Developer API. This is not Vertex AI, the
@@ -17,12 +18,12 @@ const input = () => new Fault("INVALID_INPUT")
 function validateResource(m: GeminiConfig) {
   // Compare the raw path, not just URL.pathname: URL normalization must not
   // silently turn a different path into the configured model resource.
-  if (m.adapter !== "gemini" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(m.model)) throw new Fault("INVALID_CONFIG")
+  if (m.adapter !== "gemini" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(m.model)) throw memberFault(m,"model is not a valid name for this adapter")
   const path = /^https?:\/\/[^/?#]+(\/[^?#]*)$/i.exec(m.endpoint)?.[1]
-  if (!["v1beta","v1"].some(v => path === `/${v}/models/${m.model}:generateContent`)) throw new Fault("INVALID_CONFIG")
-  let url: URL
-  try { url=new URL(m.endpoint) } catch { throw new Fault("INVALID_CONFIG") }
-  if (url.hostname.replace(/\.$/,"")==="generativelanguage.googleapis.com" && !m.secretRef) throw new Fault("INVALID_CONFIG")
+  if (!["v1beta","v1"].some(v => path === `/${v}/models/${m.model}:generateContent`))
+    throw memberFault(m,"endpoint path must be /v1beta/models/<model>:generateContent with the same model")
+  const url=destination(m.endpoint,m.allowPrivateNetwork,`member ${m.id}: endpoint`).url
+  if (url.hostname.replace(/\.$/,"")==="generativelanguage.googleapis.com" && !m.secretRef) throw memberFault(m,"secretRef is required for this endpoint")
 }
 
 function encodeMessages(messages: ModelMessage[], maxOutputTokens: number) {

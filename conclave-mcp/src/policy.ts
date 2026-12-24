@@ -14,11 +14,18 @@ export type ErrorCode = (typeof ERROR_CODES)[number]
 export class Fault extends Error {
   readonly code: ErrorCode
   readonly retryAfterMs?: number
-  constructor(code: ErrorCode, retryAfterMs?: number) {
+  /** HTTP status the provider answered with. */
+  readonly status?: number
+  /** What to fix, for the operator: a field path and a constant reason. Never a value, a
+   * secret or its name, a file name or an unknown key: any of them can be private. */
+  readonly detail?: string
+  constructor(code: ErrorCode, info: { retryAfterMs?: number; status?: number; detail?: string } = {}) {
     super(code === "CANCELLED" ? "Request cancelled" : code)
     this.name = "ConclaveFault"
     this.code = code
-    this.retryAfterMs = retryAfterMs
+    this.retryAfterMs = info.retryAfterMs
+    this.status = info.status
+    this.detail = info.detail
   }
 }
 /** The turn was lost to the shared clock or budget, not to the member's own provider. */

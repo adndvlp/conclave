@@ -10,7 +10,7 @@ import type { ModelMessage, Participant, SubTeam } from "../schema.ts"
 import type { BreakingProgressCallback, ParticipantResult, RoundSignal, runDebate } from "../debate.ts"
 
 type Ask = (p:Participant, messages:()=>ModelMessage[], opts:{round:number;maxOutputTokens:number;scope:RequestScope;onChunk?:(name:string,text:string)=>void})=>Promise<ParticipantResult>
-type Failure = {participantId:string;round:number;phase:"formation"|"local"|"global"|"debate";teamId?:string;code:ErrorCode}
+type Failure = {participantId:string;round:number;phase:"formation"|"local"|"global"|"debate";teamId?:string;code:ErrorCode;status?:number}
 type Broadcast = {id:string;fromTeam:string;actorId:string;globalRound:number;message:string}
 type Local = TeamPlan & SubTeam & { deliveredBroadcastIds:string[]; pendingBroadcastIds:string[]; reviewedBroadcastIds:string[]; members:Participant[]; proposals:Proposal[]; best:ReturnType<typeof resolveRound>; candidate:Candidate|null; ballots:BallotRound[]; issues:Note[];progress:RoundSignal[] }
 type Snapshot = {id:string;text:string}
@@ -45,27 +45,31 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
     if(r.error===undefined && valid) usableTurns++
     if(r.error!==undefined||!valid){
       const code=r.error??"INVALID_SIGNAL"
-      failures.push({phase,round,teamId,participantId:r.participant.model.id,code})
+      failures.push({phase,round,teamId,participantId:r.participant.model.id,code,...(r.status===undefined?{}:{status:r.status})})
       scope.rejected(code)
     }
   }
   function shown(r:ParticipantResult){return r.error!==undefined?`[${r.error}]`:r.text}
   function usable(r:ParticipantResult){return r.error===undefined}
-  scope.phaseStarted("formation",0)
-  const start=await Promise.all(members.map(p=>invoke(p,"formation",INSTRUCTIONS.formation,
-    {roster:profiles,quorum:majority(roster.length),maxTeams:Math.min(maxSubTeams,Math.floor(roster.length/2))},0)))
-  scope.halted()
-  for(const r of start){
-    const b=usable(r)?readFormation(r.text,roster):null
-    record(r,"formation",0,!!b)
-    if(b&&b.type!=="PASS")formationVotes.set(r.participant.model.id,b)
-    thread=history.append(thread,`\n[FORMATION][${r.participant.model.id}]: ${shown(r)}\n`)
+  // Two teams of two are the minimum: with fewer members there is nothing to ask.
+  const divisible=roster.length>=4
+  if(divisible){
+    scope.phaseStarted("formation",0)
+    const start=await Promise.all(members.map(p=>invoke(p,"formation",INSTRUCTIONS.formation,
+      {roster:profiles,quorum:majority(roster.length),maxTeams:Math.min(maxSubTeams,Math.floor(roster.length/2))},0)))
+    scope.halted()
+    for(const r of start){
+      const b=usable(r)?readFormation(r.text,roster):null
+      record(r,"formation",0,!!b)
+      if(b&&b.type!=="PASS")formationVotes.set(r.participant.model.id,b)
+      thread=history.append(thread,`\n[FORMATION][${r.participant.model.id}]: ${shown(r)}\n`)
+    }
+    scope.roundFinished()
   }
-  scope.roundFinished()
-  const formationBallot = { round:0, electorate:roster.map(m=>m.id), quorum:majority(roster.length),
+  const formationBallot = divisible ? { round:0, electorate:roster.map(m=>m.id), quorum:majority(roster.length),
     // The team a member drew itself into; a division that forgot its author names none.
-    votes:[...formationVotes].map(([actorId,b])=>({actorId,team:b.type==="BREAK"?b.team:b.teams.find(t=>t.members.includes(actorId))?.team??""})) }
-  const plan=formTeams(roster,formationVotes,maxSubTeams)
+    votes:[...formationVotes].map(([actorId,b])=>({actorId,team:b.type==="BREAK"?b.team:b.teams.find(t=>t.members.includes(actorId))?.team??""})) } : null
+  const plan=divisible?formTeams(roster,formationVotes,maxSubTeams):{ok:false as const,reason:"too_few_members" as const}
   if(!plan.ok){
     thread=history.append(thread,`\n[FALLBACK: ${plan.reason}]\n`)
     const result=await flat(members,task,thread,maxRounds,minRounds,1,1,undefined,onParticipantChunk,scope.signal,scope,args.context)

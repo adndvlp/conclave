@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { mkdtemp, writeFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { CONFIG_BYTES, loadConfig, parseConfig } from "../src/config.ts"
 import { allowedAddress, destination } from "../src/adapters/endpoint.ts"
+import { createParticipant as createAny } from "../src/adapters/factory.ts"
 import { createParticipant } from "../src/adapters/openai-compatible.ts"
 import { parseSecretOrigins } from "../src/adapters/secret-origins.ts"
 import { Fault } from "../src/policy.ts"
@@ -97,6 +98,17 @@ test("secrets: grant verified before any secret lookup, exact normalized origins
   }
   createParticipant({...member,endpoint:"https://proxy.example/v1"},lookup,trust)
   assert.deepEqual(seen,["OPENAI_API_KEY","ANTHROPIC_API_KEY","GEMINI_API_KEY","CONCLAVE_KEY_A"])
+  // The usual variable names of other providers: a fixed origin, or an explicit grant.
+  for(const [name,host] of [["DEEPSEEK_API_KEY","api.deepseek.com"],["GROQ_API_KEY","api.groq.com"],["MISTRAL_API_KEY","api.mistral.ai"],
+    ["OPENROUTER_API_KEY","openrouter.ai"],["XAI_API_KEY","api.x.ai"]]) {
+    createParticipant({...m,secretRef:name,endpoint:"https://"+host+"/v1/chat/completions"},()=>"synthetic")
+    assert.throws(()=>createParticipant({...m,secretRef:name},lookup,trust),invalid)
+    assert.throws(()=>parseSecretOrigins(JSON.stringify({[name]:"https://provider.example"})),invalid)
+  }
+  const other={...m,secretRef:"TOGETHER_API_KEY"}
+  assert.throws(()=>createParticipant(other,lookup,trust),invalid)
+  createParticipant(other,()=>"synthetic",parseSecretOrigins('{"TOGETHER_API_KEY":"https://provider.example"}'))
+  assert.equal(seen.length,4)
   for(const val of ["", "[]", "{}", "X".repeat(17000),
     JSON.stringify({OPENAI_API_KEY:"https://proxy.example"}),JSON.stringify({CONCLAVE_KEY_A:["https://proxy.example/path"]}),
     JSON.stringify({CONCLAVE_KEY_A:"https://*.example"}),JSON.stringify({CONCLAVE_KEY_A:"https://foo@proxy.example"}),
@@ -104,6 +116,60 @@ test("secrets: grant verified before any secret lookup, exact normalized origins
     if(val==="{}") assert.equal(parseSecretOrigins(val).size,0)
     else assert.throws(()=>parseSecretOrigins(val),invalid)
   }
+})
+
+test("config: a rejection says which field and why, and never repeats what the file contains", async t => {
+  const says=(change,expected,make=version2)=>{
+    const v=make(); change(v)
+    assert.throws(()=>parseConfig(v),e=>{
+      assert.equal(e.detail,expected);assert.doesNotMatch(JSON.stringify(e)+e.stack,/secret-marker/)
+      return invalid(e)
+    })
+  }
+  const marker="secret-marker"
+  const key="has a key written in the file; put it in an environment variable and name it in secretRef"
+  for(const [change,expected] of [
+    [o=>o.members[1].endpoint="http://secret-marker.example/v1","members[1].endpoint must use https; http is only for localhost"],
+    [o=>o.members[0].endpoint="https://u:secret-marker@x.example","members[0].endpoint must be an absolute http(s) URL without credentials, query, fragment or spaces"],
+    [o=>o.members[0].endpoint="https://10.0.0.8/v1","members[0].endpoint is a reserved address, or a private one without allowPrivateNetwork"],
+    [o=>delete o.members[1].model,"members[1].model is missing or is not of type string"],
+    [o=>o.members[0].adapter=marker,"members[0].adapter must be one of: openai-compatible, anthropic, gemini"],
+    [o=>o.members[0][marker]=1,"members[0] has an unknown field"],
+    [o=>o.members[0].secretRef="SECRET_MARKER","members[0].secretRef is not an accepted variable name; use a provider key such as OPENAI_API_KEY, CONCLAVE_KEY_* or *_API_KEY"],
+    [o=>o.members[0].apiKey=marker,"members[0] "+key],[o=>o.api_key=marker,"the document "+key],
+    [o=>o.members.pop(),"members is below the minimum of 2 items"],
+    [o=>{o.rounds=9;o.policy={deadlineMs:0}},"rounds is above the maximum of 4; policy.deadlineMs is below the minimum of 1"],
+    [o=>o.members[1].id="a","members has a repeated id"],
+    [o=>Object.assign(o.members[1],{contextTokens:4096,maxOutputTokens:4096}),"members[1].maxOutputTokens must be smaller than contextTokens"],
+    [o=>o.configVersion=3,"configVersion must be one of: 2"],
+  ]) says(change,expected)
+  says(o=>o.members[1].adapter="anthropic",'members[1] uses adapter or secretRef, which need "configVersion": 2',legacy)
+  says(o=>o.members[0].apiKeyEnv="PATH","members[0].apiKeyEnv is not an accepted variable name; use a provider key such as OPENAI_API_KEY, CONCLAVE_KEY_* or *_API_KEY",legacy)
+
+  // Adapter and secret problems name the member, never the variable or its value.
+  const member=(extra,env,grants)=>()=>createAny({...parseConfig(version2()).members[0],...extra},()=>env,grants&&parseSecretOrigins(JSON.stringify(grants)))
+  const allowed={CONCLAVE_KEY_A:"https://provider.example"}
+  for(const [run,expected] of [
+    [member({secretRef:"CONCLAVE_KEY_A"},"x"),"member a: CONCLAVE_SECRET_ORIGINS does not allow this key for the origin of its endpoint"],
+    [member({secretRef:"CONCLAVE_KEY_A"},undefined,allowed),"member a: the variable named in secretRef is not set in the environment of the Conclave server"],
+    [member({secretRef:"CONCLAVE_KEY_A"},"secret-marker\n",allowed),"member a: the variable named in secretRef has spaces, line breaks or other characters no key has"],
+    [member({secretRef:"OPENAI_API_KEY"},"x"),"member a: secretRef is a built-in provider key and endpoint is not that provider; use CONCLAVE_KEY_* instead"],
+    [member({adapter:"anthropic"}),"member a: endpoint path must be /v1/messages for this adapter"],
+    [member({adapter:"anthropic",endpoint:"https://api.anthropic.com/v1/messages"}),"member a: secretRef is required for this endpoint"],
+    [member({adapter:"gemini"}),"member a: endpoint path must be /v1beta/models/<model>:generateContent with the same model"],
+    [()=>parseSecretOrigins("{"),'CONCLAVE_SECRET_ORIGINS must be a JSON object such as {"CONCLAVE_KEY_A":"https://api.example.com"}'],
+    [()=>parseSecretOrigins('{"CONCLAVE_KEY_A":"https://x.example/v1"}'),"CONCLAVE_SECRET_ORIGINS must list exact origins: scheme and host, without path or wildcard"],
+  ]) assert.throws(run,e=>{assert.equal(e.detail,expected);return invalid(e)})
+})
+
+test("examples: the team file and the grants of each host example work together", async () => {
+  const read=async name=>JSON.parse(await readFile(new URL("../examples/"+name,import.meta.url),"utf8"))
+  const team=parseConfig(await read("conclave.json"))
+  for(const environment of [(await read("opencode-v1.json")).mcp.conclave.environment,(await read("opencode-v2.json")).mcp.servers.conclave.environment]) {
+    const grants=parseSecretOrigins(environment.CONCLAVE_SECRET_ORIGINS)
+    for(const m of team.members)assert.equal(createParticipant(m,()=>"synthetic",grants).model.id,m.id)
+  }
+  for(const m of parseConfig(await read("providers-v2.json")).members)createAny(m,()=>"synthetic")
 })
 
 test("config: actual file capped in bytes, invalid UTF-8/files/versions redacted, snapshot reloaded", async t => {
@@ -122,7 +188,11 @@ test("config: actual file capped in bytes, invalid UTF-8/files/versions redacted
     await writeFile(path,body)
     await assert.rejects(loadConfig(path,signal),invalid)
   }
-  for (const badPath of [undefined,"config.json",dir,join(dir,"missing")]) await assert.rejects(loadConfig(badPath,signal),invalid)
+  for (const [badPath,detail] of [[undefined,"CONCLAVE_CONFIG must be the absolute path of the team file"],["config.json","CONCLAVE_CONFIG must be the absolute path of the team file"],
+    [dir,"CONCLAVE_CONFIG is not a regular file"],[join(dir,"missing"),"the file in CONCLAVE_CONFIG cannot be read"]])
+    await assert.rejects(loadConfig(badPath,signal),e=>{assert.equal(e.detail,detail);return invalid(e)})
+  await writeFile(path,'{\n  "rounds": 3\n  "members": []\n}')
+  await assert.rejects(loadConfig(path,signal),{detail:"the file is not valid JSON in UTF-8 (line 3)"})
   await assert.rejects(loadConfig(path,AbortSignal.abort(new Error("secret-marker"))),e=>e.code==="CANCELLED"&&!e.message.includes("secret-marker"))
 })
 

@@ -26,10 +26,11 @@ function retryAfter(value: string | undefined): number | undefined {
 function checkStatus(res: IncomingMessage) {
   const status = res.statusCode
   if (status === 200) return
-  if (status === 401 || status === 403) throw new Fault("PROVIDER_AUTH")
-  if (status === 429 || status === 503) throw new Fault(status === 429 ? "PROVIDER_RATE_LIMIT" : "PROVIDER_UNAVAILABLE", retryAfter(res.headers["retry-after"]))
-  if (status !== undefined && status >= 300 && status < 400) throw new Fault("PROVIDER_PROTOCOL")
-  throw new Fault("PROVIDER_HTTP")
+  if (status === 401 || status === 403) throw new Fault("PROVIDER_AUTH", { status })
+  if (status === 429 || status === 503) throw new Fault(status === 429 ? "PROVIDER_RATE_LIMIT" : "PROVIDER_UNAVAILABLE",
+    { status, retryAfterMs: retryAfter(res.headers["retry-after"]) })
+  if (status !== undefined && status >= 300 && status < 400) throw new Fault("PROVIDER_PROTOCOL", { status })
+  throw new Fault("PROVIDER_HTTP", { status })
 }
 
 /** One POST. No redirects, proxy selection, automatic retries or live connections

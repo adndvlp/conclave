@@ -3,7 +3,7 @@ import { Fault } from "../policy.ts"
 import type { ModelMessage, Participant } from "../schema.ts"
 import { destination } from "./endpoint.ts"
 import { postJson } from "./http-json.ts"
-import { assertOutputLimit, checkedText, prepareProfile, tokenCount } from "./profile.ts"
+import { assertOutputLimit, checkedText, memberFault, prepareProfile, tokenCount } from "./profile.ts"
 import type { SecretOrigins } from "./secret-origins.ts"
 
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -41,9 +41,9 @@ function observedInput(usage: Record<string, unknown>) {
 // POST /v1/messages (direct HTTP, version pinned). No tools, assistant prefill,
 // beta headers, streaming, continuation of paused turns, or CLI credentials.
 export function createAnthropicParticipant(m: AnthropicConfig, lookupSecret: (name: string) => string | undefined, grants?: SecretOrigins): Participant {
-  const url = destination(m.endpoint, m.allowPrivateNetwork).url
-  if (url.pathname !== "/v1/messages" || (url.origin === "https://api.anthropic.com" && !m.secretRef))
-    throw new Fault("INVALID_CONFIG")
+  const url = destination(m.endpoint, m.allowPrivateNetwork, `member ${m.id}: endpoint`).url
+  if (url.pathname !== "/v1/messages") throw memberFault(m, "endpoint path must be /v1/messages for this adapter")
+  if (url.origin === "https://api.anthropic.com" && !m.secretRef) throw memberFault(m, "secretRef is required for this endpoint")
   const { dest, key, model } = prepareProfile(m, lookupSecret, grants)
   const headers: Record<string, string> = { "anthropic-version": "2026-10-21" }
   if (key) headers["x-api-key"] = key

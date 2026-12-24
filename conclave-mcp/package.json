@@ -51,6 +51,7 @@
     "dist/prompts.js",
     "dist/schema.js",
     "dist/server.js",
+    "dist/transport/errors.js",
     "dist/transport/result-v2.js",
     "examples/conclave.json",
     "examples/opencode-v1.json",

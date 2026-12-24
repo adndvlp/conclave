@@ -148,7 +148,7 @@ test("M4 stdio: malformed config and input byte limits return classified errors 
   await writeFile(f.path,'{"private-config-marker-6ef":}')
   const err=toolResult(await bounded(f.call().promise,"invalid config"))
   assert.equal(err.error,true)
-  assert.equal(err.data.code,"INVALID_CONFIG")
+  assert.deepEqual(err.data,{code:"INVALID_CONFIG",message:"The Conclave configuration is not valid: the file is not valid JSON in UTF-8."})
   assert.doesNotMatch(JSON.stringify(err.data),/private-config-marker-6ef|team\.json|Unexpected token/)
   assert.doesNotMatch(f.diagnostics().stderr,/private-config-marker-6ef|team\.json/)
   const tooBig=toolResult(await bounded(f.call({task:"語".repeat(8000),context:"語".repeat(4000)}).promise,"oversized utf8"))
@@ -229,6 +229,7 @@ test("M4 stdio: the first validated recipient origins are pinned, including anon
   await writeFile(f.path, JSON.stringify({members}))
   const denied = toolResult(await bounded(f.call({task:"fixture", context:"synthetic test context"}).promise, "reject new recipient"))
   assert.deepEqual([denied.error, denied.data.code], [true, "INVALID_CONFIG"])
+  assert.match(denied.data.message, /restart the server to accept it/)
   assert.equal(otherCalls, 0)
   assert.equal(f.successfulCalls(), 4, "reject the entire mixed config before any participant starts")
 

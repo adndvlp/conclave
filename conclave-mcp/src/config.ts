@@ -8,7 +8,23 @@ import { Fault, MAX_DEADLINE_MS, MAX_OUTPUT_TOKENS, MAX_PROVIDER_TIMEOUT_MS, MAX
 import type { PolicyOptions } from "./policy.ts"
 
 export const CONFIG_BYTES = 64 * 1024
-const invalid = () => new Fault("INVALID_CONFIG")
+const invalid = (detail: string) => new Fault("INVALID_CONFIG", { detail })
+const units: Record<string, string> = { string: " characters", array: " items" }
+/** Where and why, from the schema alone. The parser's own text may quote the document. */
+function reason(issue: z.core.$ZodIssue): string {
+  switch (issue.code) {
+    case "invalid_type": return `is missing or is not of type ${issue.expected}`
+    case "too_small": return `is below the minimum of ${issue.minimum}${units[issue.origin] ?? ""}`
+    case "too_big": return `is above the maximum of ${issue.maximum}${units[issue.origin] ?? ""}`
+    case "invalid_value": return `must be one of: ${issue.values.join(", ")}`
+    case "invalid_union": return `must be one of: ${modernMember.options.map(o => o.shape.adapter.value).join(", ")}`
+    case "unrecognized_keys": return "has an unknown field"
+    case "invalid_format": return "has characters that are not allowed"
+    default: return "is not an accepted variable name; use a provider key such as OPENAI_API_KEY, CONCLAVE_KEY_* or *_API_KEY"
+  }
+}
+const describe = (error: z.core.$ZodError) => error.issues.slice(0, 3).map(issue =>
+  `${issue.path.map(p => typeof p === "number" ? `[${p}]` : `.${String(p)}`).join("").replace(/^\./, "") || "the document"} ${reason(issue)}`).join("; ")
 const number = (low: number, high: number) => z.number().int().min(low).max(high)
 const safeString = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000-\u001f\u007f]+$/u)
 const ref = z.string().max(80).refine(isSecretRef)
@@ -60,22 +76,29 @@ function inlineCredential(v: Record<string, unknown>) {
 }
 
 export function parseConfig(value: unknown): ConclaveConfig {
-  if (!record(value) || inlineCredential(value)) throw invalid()
+  const inline = "has a key written in the file; put it in an environment variable and name it in secretRef"
+  if (!record(value)) throw invalid("the document is not an object")
+  if (inlineCredential(value)) throw invalid(`the document ${inline}`)
   const warnings = new Set<ConfigWarning>()
   let result: Omit<ConclaveConfig, "warnings">
   if (Object.hasOwn(value, "configVersion")) {
+    const exposed = Array.isArray(value.members) ? value.members.findIndex(m => record(m) && inlineCredential(m)) : -1
+    if (exposed !== -1) throw invalid(`members[${exposed}] ${inline}`)
     const data = modern.safeParse(value)
-    if (!data.success) throw invalid()
+    if (!data.success) throw invalid(describe(data.error))
     const { members, policy, rounds, maxSubTeams, maxGlobalRounds } = data.data
     result = { members: members.map(m => ({...m, legacy:false})), policy, rounds, maxSubTeams, maxGlobalRounds }
   } else {
     const data = old.safeParse(value)
-    if (!data.success) throw invalid()
+    if (!data.success) throw invalid(describe(data.error))
     const rawMembers = value.members as Record<string,unknown>[]
     // These reserved names request a different wire protocol or credential
     // contract. Ignoring them could dispatch a request in the wrong format.
-    if (rawMembers.some(m => inlineCredential(m) || Object.hasOwn(m, "secretRef") ||
-        (Object.hasOwn(m, "adapter") && m.adapter !== "openai-compatible"))) throw invalid()
+    for (const [i, m] of rawMembers.entries()) {
+      if (inlineCredential(m)) throw invalid(`members[${i}] ${inline}`)
+      if (Object.hasOwn(m, "secretRef") || (Object.hasOwn(m, "adapter") && m.adapter !== "openai-compatible"))
+        throw invalid(`members[${i}] uses adapter or secretRef, which need "configVersion": 2`)
+    }
     const unknown = (v: Record<string,unknown>, shape: object) => Object.keys(v).some(k => !Object.hasOwn(shape, k))
     if (unknown(value, old.shape) || rawMembers.some(v => unknown(v, oldMember.shape))) warnings.add("LEGACY_UNKNOWN_FIELDS")
     const { members, rounds, maxSubTeams } = data.data
@@ -84,24 +107,34 @@ export function parseConfig(value: unknown): ConclaveConfig {
     })), rounds, maxSubTeams, maxGlobalRounds:2, policy:{} }
   }
   const ids = new Set(result.members.map(m => m.id))
-  if (ids.size !== result.members.length) throw invalid()
+  if (ids.size !== result.members.length) throw invalid("members has a repeated id")
   // The prompt needs part of a declared window; a reply cap that fills it can never work.
-  if (result.members.some(m => m.contextTokens !== undefined && m.maxOutputTokens !== undefined && m.maxOutputTokens >= m.contextTokens)) throw invalid()
+  const full = result.members.findIndex(m => m.contextTokens !== undefined && m.maxOutputTokens !== undefined && m.maxOutputTokens >= m.contextTokens)
+  if (full !== -1) throw invalid(`members[${full}].maxOutputTokens must be smaller than contextTokens`)
   // Never silently reassign stable IDs. Qualify equal display labels even in the legacy
   // recommendation (which carries a name but not an ID); reject residual alias collisions.
   const fold = (s: string) => s.toLowerCase()
   const labels = result.members.map(m => fold(m.name))
-  for (const m of result.members) {
+  for (const [i, m] of result.members.entries()) {
     if (labels.filter(n => n === fold(m.name)).length > 1) m.name = `${m.name} (${m.id})`
-    if (ids.has(m.name) && m.name !== m.id) throw invalid()
-    const dest = destination(m.endpoint, m.allowPrivateNetwork)
+    if (ids.has(m.name) && m.name !== m.id) throw invalid(`members[${i}].name is the id of another member`)
+    const dest = destination(m.endpoint, m.allowPrivateNetwork, `members[${i}].endpoint`)
     if (privateWarning(dest)) warnings.add("LOCAL_OR_PRIVATE_ENDPOINT")
     // OpenAI's own endpoint rejects max_tokens on reasoning models; compatible servers
     // may only know the historical name. An explicit choice always wins.
     if (m.adapter === "openai-compatible") m.tokenParameter ??= dest.url.hostname === "api.openai.com" ? "max_completion_tokens" : "max_tokens"
   }
-  if (new Set(result.members.map(m => fold(m.name))).size !== result.members.length) throw invalid()
+  if (new Set(result.members.map(m => fold(m.name))).size !== result.members.length) throw invalid("members has names that cannot be told apart")
   return { ...result, warnings:[...warnings] }
+}
+
+function readJson(bytes: Uint8Array): unknown {
+  try { return JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes)) }
+  catch (e) {
+    // The engine's message quotes the document: keep only the line number.
+    const line = e instanceof SyntaxError ? /\(line (\d+) column \d+\)$/.exec(e.message)?.[1] : undefined
+    throw invalid(`the file is not valid JSON in UTF-8${line ? ` (line ${line})` : ""}`)
+  }
 }
 
 /** No readFile/stat race or unbounded streams. Open nonblocking (including accidental
@@ -111,13 +144,15 @@ export async function loadConfig(path: string | undefined, signal: AbortSignal):
     if (signal.aborted) throw signal.reason instanceof Fault ? signal.reason : new Fault("CANCELLED")
   }
   active()
-  if (!path || !isAbsolute(path)) throw invalid()
+  if (!path || !isAbsolute(path)) throw invalid("CONCLAVE_CONFIG must be the absolute path of the team file")
+  const large = `the file is over ${CONFIG_BYTES / 1024} KiB`
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
     try {
       active()
       const st = await file.stat()
-      if (!st.isFile() || st.size > CONFIG_BYTES) throw invalid()
+      if (!st.isFile()) throw invalid("CONCLAVE_CONFIG is not a regular file")
+      if (st.size > CONFIG_BYTES) throw invalid(large)
       const buf = Buffer.allocUnsafe(CONFIG_BYTES + 1)
       let count = 0
       while (count <= CONFIG_BYTES) {
@@ -127,11 +162,11 @@ export async function loadConfig(path: string | undefined, signal: AbortSignal):
         if (!bytesRead) break
       }
       active()
-      if (count > CONFIG_BYTES) throw invalid()
-      return parseConfig(JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(buf.subarray(0, count))))
+      if (count > CONFIG_BYTES) throw invalid(large)
+      return parseConfig(readJson(buf.subarray(0, count)))
     } finally { await file.close() }
   } catch (e) {
     active()
-    throw e instanceof Fault ? e : invalid()
+    throw e instanceof Fault ? e : invalid("the file in CONCLAVE_CONFIG cannot be read")
   }
 }

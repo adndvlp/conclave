@@ -89,7 +89,7 @@ test("FR06: two ratifications out of three do not hide a blocked third team or a
 })
 
 test("FR06: effective flat coverage is failed after successful formation and total fallback outage",async()=>{
-  const fallback=(fail)=>[0,1].map(i=>({model:{id:String(i),name:String(i),providerID:"fixture"},
+  const fallback=(fail)=>[0,1,2,3].map(i=>({model:{id:String(i),name:String(i),providerID:"fixture"},
     async complete(messages){
       if(JSON.parse(messages[1].content).phase!=="formation"&&fail)throw Error("offline")
       return "PASS"
@@ -98,6 +98,19 @@ test("FR06: effective flat coverage is failed after successful formation and tot
   for(const [fail,coverage,reason] of [[true,"failed","failed"],[false,"complete","no_eligible"]]){
     const result=await runBreakingTeams(fallback(fail),"test")
     assert.deepEqual([result.effectiveMode,result.coverage,result.stopReason,result.recommendation],["debate",coverage,reason,null])
+  }
+})
+
+test("FR06: two or three members cannot be divided, so they debate at once instead of paying for a vote on it",async()=>{
+  for(const n of [2,3]){
+    const phases=[]
+    const r=await runBreakingTeams(["A","B","C"].slice(0,n).map(id=>({model:{id,name:id,providerID:"fixture"},async complete(messages){
+      const {phase,round}=JSON.parse(messages[1].content)
+      phases.push(phase)
+      return round===1?"PROPOSE:plan "+id:id==="A"?"LEAD:ok":"SUPPORT:A:ok"
+    }})),"fixture")
+    assert.deepEqual([r.effectiveMode,r.fallbackReason,r.decision,r.coverage,r.formationBallot],["debate","too_few_members","consensus","complete",null])
+    assert.deepEqual(phases,Array(2*n).fill(undefined))
   }
 })
 

@@ -12,6 +12,8 @@ export type ParticipantResult = {
   participant: Participant
   text: string
   error?: ErrorCode
+  /** HTTP status behind `error`, when there was a response. */
+  status?: number
 }
 
 export type RoundSignal = {
@@ -40,7 +42,7 @@ export type DebateResult = {
   ballots: BallotRound[]
   considerations: Note[]
   proposals: Proposal[]
-  failures: { participantId: string; round: number; code: ErrorCode }[]
+  failures: { participantId: string; round: number; code: ErrorCode; status?: number }[]
   tied: boolean
   implementer: Participant | null
   orderedParticipants: Participant[]
@@ -64,7 +66,7 @@ async function callParticipant(
     opts.onChunk?.(participant.model.name,text)
     return {participant,text}
   }catch(e){
-    return {participant,text:"",error:failureCode(e)}
+    return {participant,text:"",error:failureCode(e),...(e instanceof Fault&&e.status!==undefined?{status:e.status}:{})}
   }
 }
 
@@ -132,7 +134,7 @@ export async function runDebate(
       if(ballot) usableTurns++
       else {
         const code=r.error??"INVALID_SIGNAL"
-        failures.push({participantId:id,round,code})
+        failures.push({participantId:id,round,code,...(r.status===undefined?{}:{status:r.status})})
         scope.rejected(code)
       }
       turns.push({actorId:id, signal:ballot, error:r.error})
