@@ -176,7 +176,7 @@ export async function runDebate(
         ].join("\n"),task,{round,plannedRounds:dynamicMax,self:p.model.id,
           roster:peerProfiles,
           visibleProposals:visible},thread,p.model.limit?.context,context)
-      return callParticipant(p, messages, {scope,round,maxOutputTokens:1024,
+      return callParticipant(p, messages, {scope,round,maxOutputTokens:scope.turnTokens(p,team.length*(dynamicMax-round+1)),
         onChunk:onParticipantChunk ? (name,text)=>onParticipantChunk(name,text,round) : undefined})
     }))
     scope.check()

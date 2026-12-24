@@ -39,7 +39,7 @@ test("T06: a partially affordable snapshot reserves before scheduling, counts no
       if(round===1)return id==="A"?"PROPOSE:plan":"PASS"
       return id==="A"?"LEAD:I approve":"SUPPORT:A:I approve"
     }))
-    await using("debate",{maxCalls:5,parallel:2},async scope=>{
+    await using("debate",{maxCalls:5,parallel:2,reservedTokens:5*1024},async scope=>{
       const r=await flat(bots,scope)
       assert.deepEqual(started,["1A","1B","1C","2A","2B"])
       assert.equal(peak,2)
@@ -53,11 +53,11 @@ test("T06: a partially affordable snapshot reserves before scheduling, counts no
 })
 test("T06: one ledger covers formation + flat fallback, all local teams + global synthesizers and output credits",async()=>{
   const fallback=members([["A","PASS","PROPOSE:a","LEAD:ok"],["B","PASS","PROPOSE:b","SUPPORT:A:ok"]])
-  await using("subteams",{maxCalls:3},async scope=>{
+  await using("subteams",{maxCalls:3,reservedTokens:3*1024},async scope=>{
     const r=await split(fallback,scope)
     assert.deepEqual([r.effectiveMode,r.stopReason,r.rounds,r.converged],["debate","budget_exhausted",1,false])
     assert.deepEqual(scope.summary().phaseAttempts,{formation:2,debate:1})
-    assert.equal(scope.summary().reservedTokens,2*384+1024)
+    assert.equal(scope.summary().reservedTokens,3*1024)
   })
   const bots=members(coordinated(confirm))
   // Formation, both first local rounds, first global round, then just A+B locally.
@@ -74,6 +74,28 @@ test("T06: one ledger covers formation + flat fallback, all local teams + global
     assert.equal(calls,0);assert.equal(r.stopReason,"budget_exhausted");assert.equal(r.coverage,"partial")
     assert.deepEqual([scope.summary().reservedTokens,scope.summary().attempts],[0,0])
   })
+})
+test("T06: the provider timeout follows the deadline unless it is set",async()=>{
+  for(const [options,want] of [[{},60_000],[{deadlineMs:300_000},120_000],[{deadlineMs:1},1],[{deadlineMs:300_000,providerTimeoutMs:30_000},30_000]])
+    await using("debate",options,async s=>assert.equal(s.options.providerTimeoutMs,want))
+})
+test("T06: the default budget always covers the configured plan; an explicit one is spread over it",async()=>{
+  const caps=[]
+  const quiet=(n,output)=>Array.from({length:n},(_,i)=>({model:{id:"m"+i,name:"m"+i,providerID:"fixture",...(output?{limit:{output}}:{})},
+    complete:async(_,o)=>{caps.push(o.maxOutputTokens);return "PASS"}}))
+  const run=(options,actors,rounds)=>using("debate",options,async s=>[(await runDebate(actors,"fixture","",rounds,2,1,1,undefined,undefined,s.signal,s)).stopReason,s.summary().attempts])
+  assert.deepEqual(await run({},quiet(8,65_536),4),["no_eligible",32])
+  assert.deepEqual([...new Set(caps)],[65_536]);caps.length=0
+  assert.deepEqual(await run({},quiet(2),2),["no_eligible",4])
+  assert.deepEqual([...new Set(caps)],[8_192]);caps.length=0
+  assert.deepEqual(await run({reservedTokens:24_576},quiet(4),3),["no_eligible",12])
+  assert.deepEqual([...new Set(caps)],[2_048]);caps.length=0
+  // Below the floor a reply could not hold a vote: stop honestly instead of shrinking it.
+  assert.deepEqual(await run({reservedTokens:4_096},quiet(4),3),["budget_exhausted",4])
+  assert.deepEqual([...new Set(caps)],[1_024]);caps.length=0
+  // Unequal caps never let one member take the share of the others.
+  assert.deepEqual(await run({reservedTokens:32_768},[...quiet(1,1_500),...quiet(3).map((p,i)=>({...p,model:{...p.model,id:"x"+i,name:"x"+i}}))],2),["no_eligible",8])
+  assert.ok(caps.every(n=>n>=1_500))
 })
 test("T06/T07: retry only explicit transient failures, at most once, each attempt consumes a fresh reservation",async()=>{
   for(const [code,retries,expected] of [

@@ -32,11 +32,13 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
   const history = transcriptTracker()
   let usableTurns=0, thread=history.append("",initialThread)
   const formationVotes=new Map<string,Break>()
+  // Remaining local and global rounds at the start of a phase, all members speaking.
+  let ahead=1+maxRounds+maxGlobalRounds
   const invoke=async(p:Participant,phase:Failure["phase"],instructions:string,data:object,round:number)=>{
     scope.check()
     const {thread:history,...fields}=data as Record<string,unknown>
     return ask(p,()=>prompt(instructions+"\n"+ROSTER_NOTE,task,{phase,self:p.model.id,...fields},typeof history==="string"?history:undefined,p.model.limit?.context,args.context),
-      {round,scope,maxOutputTokens:phase==="formation"?384:phase==="global"?512:1024,onChunk:onParticipantChunk?(name,text)=>onParticipantChunk(name,text,round):undefined})
+      {round,scope,maxOutputTokens:scope.turnTokens(p,members.length*ahead),onChunk:onParticipantChunk?(name,text)=>onParticipantChunk(name,text,round):undefined})
   }
   function record(r:ParticipantResult,phase:Failure["phase"],round:number,valid:boolean,teamId?:string){
     // A real split preserves validated team assignments as useful intermediate
@@ -80,6 +82,7 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
   const report=()=>onProgress?.(teams.map(t=>({id:t.id,name:t.name,status:t.status,round:t.rounds,signals:[...t.progress]})),globalBallots.length)
   for(let round=1;round<=maxRounds&&!consensus&&!scope.exhausted;round++){
     scope.phaseStarted("local",round)
+    ahead=(maxRounds-round+1)+(maxGlobalRounds-globalBallots.length)
     cycle=round
     const resultSets=await Promise.all(teams.map(t=>{
       t.progress=[]
@@ -122,6 +125,7 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
     if(globalBallots.length+1===maxGlobalRounds && round<maxRounds && teams.some(t=>t.status!=="done")) continue
     const g=globalBallots.length+1
     scope.phaseStarted("global",g)
+    ahead=(maxRounds-round)+(maxGlobalRounds-g+1)
     const synthesisText=JSON.stringify(teams.map(t=>({teamId:t.id,focus:t.focus,
       origin:t.proposerIDs,members:t.memberIDs,locallyApproved:t.status==="done",
       candidate:t.candidate&&{proposalId:t.candidate.proposalId,text:t.candidate.proposal,author:t.candidate.participantId},

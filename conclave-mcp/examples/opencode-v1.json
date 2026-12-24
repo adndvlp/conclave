@@ -5,7 +5,7 @@
       "type": "local",
       "command": ["node", "/ruta/absoluta/conclave-mcp-port/src/server.ts"],
       "environment": { "CONCLAVE_CONFIG": "/ruta/absoluta/conclave.local.json" },
-      "timeout": 180000
+      "timeout": 360000
     }
   }
 }

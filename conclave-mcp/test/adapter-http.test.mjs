@@ -83,15 +83,26 @@ test("adapter HTTP: strict stop, no tool-calls/refusals/unknown signals; legacy 
   let body
   const url=await fixture(t,(_req,res)=>res.end(body))
   const p=participant(url), old=participant(url,true)
-  for(const reason of ["length","content_filter","tool_calls","function_call","unknown",null]) {
-    body=JSON.stringify(payload("PROPOSE:not a complete ballot",reason)); await assert.rejects(call(p),codeIs("PROVIDER_PROTOCOL"))
-    await assert.rejects(call(old),codeIs("PROVIDER_PROTOCOL"))
+  for(const [reason,code] of [["length","PROVIDER_TRUNCATED"],["content_filter","PROVIDER_REFUSED"],["tool_calls","PROVIDER_PROTOCOL"],
+    ["function_call","PROVIDER_PROTOCOL"],["unknown","PROVIDER_PROTOCOL"],[null,"PROVIDER_PROTOCOL"]]) {
+    let usage
+    body=JSON.stringify({...payload("PROPOSE:not a complete ballot",reason),usage:{prompt_tokens:3,completion_tokens:90}})
+    await assert.rejects(call(p,{onUsage:u=>usage=u}),codeIs(code))
+    assert.deepEqual(usage,{inputTokens:3,outputTokens:90},"tokens of a discarded reply were still billed")
+    await assert.rejects(call(old),codeIs(code))
   }
+  // Reasoning that uses the whole cap leaves no visible content at all.
+  body=JSON.stringify(payload(null,"length")); await assert.rejects(call(p),codeIs("PROVIDER_TRUNCATED"))
+  body=JSON.stringify(payload(null,"stop",{refusal:"refused"})); await assert.rejects(call(p),codeIs("PROVIDER_REFUSED"))
+  for(const tool_calls of [[],null]) { body=JSON.stringify(payload("PASS","stop",{tool_calls})); assert.equal(await call(p),"PASS") }
+  body=JSON.stringify(payload("<think>\nPROPOSE:private draft\n</think>\n\nPASS","stop",{reasoning_content:"private"}))
+  assert.equal((await call(p)).trim(),"PASS")
   body=JSON.stringify({choices:[{message:{content:"PASS"}}]})
   await assert.rejects(call(p),codeIs("PROVIDER_PROTOCOL"))
   assert.equal(await call(old),"PASS")
   for(const bad of [JSON.stringify(payload("")),JSON.stringify(payload("PASS","stop",{tool_calls:[{}]})),
-    JSON.stringify(payload("PASS","stop",{role:"user"})),JSON.stringify(payload("PASS","stop",{refusal:"refused"})),
+    JSON.stringify(payload("PASS","stop",{role:"user"})),JSON.stringify(payload("PASS","stop",{tool_calls:"call"})),
+    JSON.stringify(payload("<think>only a draft</think>")),
     JSON.stringify({...payload(),choices:[...payload().choices,...payload().choices]}),JSON.stringify(payload("\udfff")),
     "{secret-marker",Buffer.concat([Buffer.from('{"data":"'),Buffer.from([0xff]),Buffer.from('"}')])]) {
     body=bad; await assert.rejects(call(p),codeIs("PROVIDER_PROTOCOL"))

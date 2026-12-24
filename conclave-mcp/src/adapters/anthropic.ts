@@ -53,22 +53,25 @@ export function createAnthropicParticipant(m: AnthropicConfig, lookupSecret: (na
       assertOutputLimit(maxOutputTokens)
       const body = { model: m.model, ...turns(input), max_tokens: maxOutputTokens, stream: false }
       const data = await postJson(dest, body, headers, signal, onBytes)
-      if (!record(data) || data.type !== "message" || data.role !== "assistant" || data.stop_reason !== "end_turn" ||
-          data.stop_sequence != null || !Array.isArray(data.content) || !data.content.length)
-        throw protocol()
-      // Work with complete text blocks only. Do not silently discard thinking,
-      // tool calls, tool outputs or a refusal and accept the rest as a vote.
-      const pieces: string[] = []
-      for (const block of data.content) {
-        if (!record(block) || block.type !== "text" || typeof block.text !== "string") throw protocol()
-        pieces.push(block.text)
-      }
-      const text = checkedText(pieces.join(""), key)
+      if (!record(data)) throw protocol()
+      // A truncated or refused reply was still generated: report its usage first.
       if (record(data.usage)) {
         const inputTokens = observedInput(data.usage), outputTokens = tokenCount(data.usage.output_tokens)
         if (inputTokens !== undefined || outputTokens !== undefined) onUsage?.({ inputTokens, outputTokens })
       }
-      return text
+      if (data.type !== "message" || data.role !== "assistant") throw protocol()
+      if (data.stop_reason === "max_tokens" || data.stop_reason === "model_context_window_exceeded") throw new Fault("PROVIDER_TRUNCATED")
+      if (data.stop_reason === "refusal") throw new Fault("PROVIDER_REFUSED")
+      if (data.stop_reason !== "end_turn" || data.stop_sequence != null || !Array.isArray(data.content)) throw protocol()
+      // Current models think by default. Reasoning is private to its author: skip it,
+      // never forward it. Any other block (tool calls, tool outputs) is not a vote.
+      const blocks: unknown[] = data.content
+      return checkedText(blocks.map(block => {
+        if (!record(block)) throw protocol()
+        if (block.type === "thinking" || block.type === "redacted_thinking") return ""
+        if (block.type !== "text" || typeof block.text !== "string") throw protocol()
+        return block.text
+      }).join(""), key)
     },
   }
 }

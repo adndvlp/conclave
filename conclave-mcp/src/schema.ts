@@ -8,7 +8,7 @@ export type Model = {
   providerID: string
   adapter?: "openai-compatible" | "anthropic" | "gemini"
   providerModelId?: string
-  limit?: { context: number }
+  limit?: { context?: number; output?: number }
   capabilities?: ModelCapabilities
 }
 export type Participant = {

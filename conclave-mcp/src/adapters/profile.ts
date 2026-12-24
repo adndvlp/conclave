@@ -2,7 +2,7 @@
 import type { MemberConfig } from "../config.ts"
 import type { Model } from "../schema.ts"
 import { declaredCapabilities } from "../domain/descriptor.ts"
-import { Fault } from "../policy.ts"
+import { DEFAULT_OUTPUT_TOKENS, Fault, MAX_OUTPUT_TOKENS } from "../policy.ts"
 import { destination } from "./endpoint.ts"
 import { checkSecretOrigin, type SecretOrigins } from "./secret-origins.ts"
 
@@ -19,15 +19,19 @@ export function prepareProfile(m:MemberConfig, lookupSecret:SecretLookup, grants
   const key=m.secretRef ? lookupSecret(m.secretRef) : undefined
   if(m.secretRef && (!key || key.length>4096 || !/^[\x21-\x7e]+$/.test(key))) throw new Fault("INVALID_CONFIG")
   const capabilities=declaredCapabilities(m.capabilities)
+  // An unversioned endpoint may be a small local server that rejects large caps.
+  // A declared reasoning model needs room to think before it writes its ballot.
+  const cap=m.maxOutputTokens ?? Math.min(m.contextTokens ? Math.max(1,Math.floor(m.contextTokens/2)) : Infinity,
+    m.legacy ? 4_096 : m.capabilities?.reasoning ? 16_384 : DEFAULT_OUTPUT_TOKENS)
   const model:Model={
     id:m.id,name:m.name,providerID:dest.url.hostname,adapter:m.adapter,providerModelId:m.model,
-    ...(m.contextTokens?{limit:{context:m.contextTokens}}:{}),...(capabilities?{capabilities}:{}),
+    limit:{...(m.contextTokens?{context:m.contextTokens}:{}),output:cap},...(capabilities?{capabilities}:{}),
   }
   return {dest,key,model}
 }
 
 export function assertOutputLimit(value:number) {
-  if(!Number.isSafeInteger(value) || value<1 || value>65_536) throw new Fault("INVALID_INPUT")
+  if(!Number.isSafeInteger(value) || value<1 || value>MAX_OUTPUT_TOKENS) throw new Fault("INVALID_INPUT")
 }
 export function tokenCount(n:unknown):number|undefined {
   return typeof n==="number" && Number.isSafeInteger(n) && n>=0 && n<=1_000_000_000?n:undefined

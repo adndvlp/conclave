@@ -82,13 +82,15 @@ test("Anthropic Messages: unknown roles, elevated mid-turn system, trailing pref
 test("Anthropic Messages: incomplete/refused/tool/mixed envelopes cannot produce a ballot; echoed key never enters output", async t => {
   let response
   const url=await local(t,(_req,res)=>res.end(JSON.stringify(response))),p=participant(url)
-  for(const reason of ["max_tokens","refusal","tool_use","pause_turn","stop_sequence","model_context_window_exceeded",
-      "schema_enforcement_failed","unknown",null,undefined]) {
-    response=message({stop_reason:reason})
-    await assert.rejects(call(p),fault("PROVIDER_PROTOCOL"))
+  for(const [code,reasons] of [["PROVIDER_TRUNCATED",["max_tokens","model_context_window_exceeded"]],["PROVIDER_REFUSED",["refusal"]],
+    ["PROVIDER_PROTOCOL",["tool_use","pause_turn","stop_sequence","schema_enforcement_failed","unknown",null,undefined]]]) for(const reason of reasons) {
+    let usage
+    response=message({stop_reason:reason,usage:{input_tokens:5,output_tokens:95}})
+    await assert.rejects(call(p,prompt,{onUsage:u=>usage=u}),fault(code))
+    assert.deepEqual(usage,{inputTokens:5,outputTokens:95},"tokens of a discarded reply were still billed")
   }
   for(const patch of [{type:"error"},{role:"user"},{stop_sequence:"end"},{content:[]},{content:[text(" ")]},
-    {content:[text("PASS"),{type:"tool_use",id:"fixture"}]},{content:[{type:"thinking",thinking:"hidden"},text("PASS")]},
+    {content:[text("PASS"),{type:"tool_use",id:"fixture"}]},{content:[{type:"thinking",thinking:"PASS"}]},{content:[null,text("PASS")]},
     {content:[{type:"text",text:123}]},{content:[text("PROPOSE: "+fakeKey.slice(0,8)),text(fakeKey.slice(8))]}]) {
     response=message(patch)
     await assert.rejects(call(p),fault("PROVIDER_PROTOCOL"))
@@ -97,6 +99,16 @@ test("Anthropic Messages: incomplete/refused/tool/mixed envelopes cannot produce
   let usage
   assert.equal(await call(p,prompt,{onUsage:u=>usage=u}),"PASS")
   assert.deepEqual(usage,{inputTokens:undefined,outputTokens:4})
+})
+
+test("Anthropic Messages: a model that thinks by default can vote; its reasoning never reaches the ballot", async t => {
+  let response
+  const url=await local(t,(_req,res)=>res.end(JSON.stringify(response))),p=participant(url)
+  for(const content of [[{type:"thinking",thinking:"",signature:"opaque"},text("PASS")],
+    [{type:"thinking",thinking:"PRIVATE REASONING",signature:"opaque"},{type:"redacted_thinking",data:"opaque"},text("PA"),text("SS")]]) {
+    response=message({content})
+    assert.equal(await call(p),"PASS")
+  }
 })
 
 test("Anthropic Messages: byte limits before JSON/after decoding; status failures redacted, no redirect or retries", async t => {

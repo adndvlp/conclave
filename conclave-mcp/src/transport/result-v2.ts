@@ -3,7 +3,7 @@
  * across this boundary. Decisions and ballots come from the engine, not text. */
 import { z } from "zod/v4"
 import type { BreakingTeamsResult, DebateResult } from "../debate.ts"
-import { ERROR_CODES, Fault, truncateUtf8 } from "../policy.ts"
+import { ERROR_CODES, Fault, MAX_RESERVED_TOKENS, truncateUtf8 } from "../policy.ts"
 import type { ErrorCode, PolicyEvent, RequestScope } from "../policy.ts"
 
 const strings = (max:number) => z.string().max(max)
@@ -34,7 +34,7 @@ export const resultSchema = z.strictObject({
   converged:z.boolean(),recommendation:candidate.nullable(),
   rounds:z.strictObject({planned:integer(4),run:integer(4),global:integer(4)}),
   ballots:z.array(ballot).max(21),failures:z.array(failure).max(80),
-  budget:z.strictObject({calls:integer(72),reservedTokens:integer(65536),durationMs:z.number().nonnegative(),
+  budget:z.strictObject({calls:integer(72),reservedTokens:integer(MAX_RESERVED_TOKENS),durationMs:z.number().nonnegative(),
     peakConcurrency:integer(8),usageReports:integer(72),observedTokens:z.number().int().nonnegative().optional()}),
   subteams:z.array(z.strictObject({id,focus:strings(400),name:strings(64),status:z.enum(["working","done","blocked"]),
     memberIds:z.array(id).min(2).max(8)})).max(4),

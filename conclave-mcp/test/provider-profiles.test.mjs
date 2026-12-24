@@ -29,7 +29,7 @@ test("M6 profiles: explicit discriminated schema and exact factory; legacy stays
     // Constructing descriptors resolves only a supplied synthetic value; no DNS or requests.
     const p=createParticipant(m,name=>name===m.secretRef?"fake-offline":assert.fail("unexpected lookup"))
     assert.equal(p.model.adapter,m.adapter);assert.equal(p.model.providerModelId,m.model)
-    assert.equal(p.model.capabilities,undefined);assert.equal(p.model.limit,undefined)
+    assert.equal(p.model.capabilities,undefined);assert.deepEqual(p.model.limit,{output:m.adapter==="anthropic"?16_384:8_192})
   }
   const members=profiles("http://127.0.0.1:1")
   const make=ms=>parseConfig({configVersion:2,members:ms})
@@ -82,14 +82,14 @@ test("M6: one mixed-profile debate through MCP stdio sends one native request pe
       const text=user.round===1?i===0?"PROPOSE:measure the update":"PASS":i===0?"LEAD:verified":"SUPPORT:Alpha:verified"
       let out
       if(i===0){
-        assert.equal(d.model,"fixture-p0");assert.equal(d.max_completion_tokens,1024);assert.equal(d.max_tokens,undefined)
+        assert.equal(d.model,"fixture-p0");assert.equal(d.max_completion_tokens,8000);assert.equal(d.max_tokens,undefined)
         out={choices:[{message:{role:"assistant",content:text},finish_reason:"stop"}],usage:{prompt_tokens:6,completion_tokens:2}}
       }else if(i===1){
-        assert.equal(d.model,"fixture-p1");assert.equal(d.max_tokens,1024);assert.ok(req.headers["anthropic-version"])
-        out={id:"msg_fixture",type:"message",role:"assistant",model:d.model,content:[{type:"text",text}],
+        assert.equal(d.model,"fixture-p1");assert.equal(d.max_tokens,8000);assert.ok(req.headers["anthropic-version"])
+        out={id:"msg_fixture",type:"message",role:"assistant",model:d.model,content:[{type:"thinking",thinking:"",signature:"opaque"},{type:"text",text}],
           stop_reason:"end_turn",stop_sequence:null,usage:{input_tokens:6,output_tokens:2}}
       }else{
-        assert.equal(d.model,undefined);assert.equal(d.generationConfig.maxOutputTokens,1024)
+        assert.equal(d.model,undefined);assert.equal(d.generationConfig.maxOutputTokens,8000)
         out={candidates:[{index:0,finishReason:"STOP",content:{role:"model",parts:[{text}]}}],
           usageMetadata:{promptTokenCount:6,candidatesTokenCount:2,totalTokenCount:8}}
       }

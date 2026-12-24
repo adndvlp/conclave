@@ -41,7 +41,7 @@ test("M6 Gemini: exact generateContent route, roles, key header and usage; thoug
   assert.equal(await p.complete(history,{...options(),onBytes:n=>bytes+=n,onUsage:u=>usage.push(u)}),"PASS")
   assert.equal(bytes,Buffer.byteLength(JSON.stringify(state.response)))
   assert.deepEqual(usage,[{inputTokens:12,outputTokens:5}])
-  assert.deepEqual(p.model,{id:"g",name:"G",providerID:"127.0.0.1",adapter:"gemini",providerModelId:id,limit:{context:4096},capabilities:{reasoning:true}})
+  assert.deepEqual(p.model,{id:"g",name:"G",providerID:"127.0.0.1",adapter:"gemini",providerModelId:id,limit:{context:4096,output:2048},capabilities:{reasoning:true}})
   const r=requests[0]
   assert.deepEqual([r.method,r.url,r.headers["x-goog-api-key"],r.headers.authorization],["POST",route,"synthetic-gemini-key",undefined])
   assert.deepEqual(r.data,{systemInstruction:{parts:[{text:"static protocol"}]},
@@ -81,10 +81,9 @@ test("M6 Gemini: only an unblocked, complete single model answer can vote; no to
   const good=stop(), c=good.candidates[0]
   for(const response of [
     {},{candidates:[]},{error:{message:"private-marker"},...good},{candidates:[c,c]},
-    ...["MAX_TOKENS","SAFETY","MALFORMED_FUNCTION_CALL","OTHER","UNKNOWN",null,undefined].map(finishReason=>({candidates:[{...c,finishReason}]})),
+    ...["MALFORMED_FUNCTION_CALL","OTHER","UNKNOWN",null,undefined].map(finishReason=>({candidates:[{...c,finishReason}]})),
     {candidates:[{...c,index:3}]},{candidates:[{...c,content:{...c.content,role:"user"}}]},
-    {...good,promptFeedback:{blockReason:"SAFETY"}},{...good,promptFeedback:{blockReason:"UNKNOWN"}},
-    {...good,promptFeedback:{safetyRatings:[{blocked:true}]}},{candidates:[{...c,safetyRatings:[{blocked:"unknown"}]}]},
+    {candidates:[{...c,safetyRatings:[{blocked:"unknown"}]}]},
     stop([{functionCall:{name:"not_requested"}}]),stop([{text:"PASS",executableCode:{code:"not executed"}}]),
     stop([{text:"PASS",inlineData:{mimeType:"text/plain",data:""}}]),stop([{text:"PASS",unknownUnionArm:true}]),
     stop([{thought:true,text:"PASS"}]),stop([{text:"private-marker"},{text:"-key"}]),stop([{text:"   "}]),
@@ -92,6 +91,15 @@ test("M6 Gemini: only an unblocked, complete single model answer can vote; no to
   ]){
     state.response=response
     await assert.rejects(p.complete(basic,options()),code("PROVIDER_PROTOCOL"))
+  }
+  for(const [response,want] of [[{candidates:[{index:0,finishReason:"MAX_TOKENS",content:{role:"model"}}]},"PROVIDER_TRUNCATED"],
+    [{candidates:[{...c,finishReason:"MAX_TOKENS"}]},"PROVIDER_TRUNCATED"],[{candidates:[{finishReason:"SAFETY"}]},"PROVIDER_REFUSED"],
+    [{promptFeedback:{blockReason:"SAFETY"}},"PROVIDER_REFUSED"],[{...good,promptFeedback:{blockReason:"UNKNOWN"}},"PROVIDER_REFUSED"],
+    [{...good,promptFeedback:{safetyRatings:[{blocked:true}]}},"PROVIDER_REFUSED"]]){
+    const usage=[]
+    state.response={...response,usageMetadata:{promptTokenCount:4,candidatesTokenCount:0,thoughtsTokenCount:17}}
+    await assert.rejects(p.complete(basic,{...options(),onUsage:u=>usage.push(u)}),code(want))
+    assert.deepEqual(usage,[{inputTokens:4,outputTokens:17}],"tokens of a discarded reply were still billed")
   }
   for(const text of ["a".repeat(8001),"界".repeat(6000)]){
     state.response=stop([{text}]);await assert.rejects(p.complete(basic,options()),code("RESPONSE_LIMIT"))

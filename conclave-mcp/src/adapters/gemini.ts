@@ -10,6 +10,8 @@ import type { SecretOrigins } from "./secret-origins.ts"
 const record = (v: unknown): v is Record<string,unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v)
 const protocol = () => new Fault("PROVIDER_PROTOCOL")
+const refused = () => new Fault("PROVIDER_REFUSED")
+const blocked = new Set(["SAFETY","RECITATION","BLOCKLIST","PROHIBITED_CONTENT","SPII","IMAGE_SAFETY"])
 const input = () => new Fault("INVALID_INPUT")
 
 function validateResource(m: GeminiConfig) {
@@ -44,19 +46,25 @@ function encodeMessages(messages: ModelMessage[], maxOutputTokens: number) {
 }
 
 function checkSafety(ratings:unknown) {
-  if (ratings!==undefined && (!Array.isArray(ratings) || ratings.some(r=>!record(r) ||
-      (r.blocked!==undefined && r.blocked!==false)))) throw protocol()
+  if (ratings===undefined) return
+  if (!Array.isArray(ratings) || ratings.some(r=>!record(r) || (r.blocked!==undefined && typeof r.blocked!=="boolean"))) throw protocol()
+  if (ratings.some(r=>r.blocked)) throw refused()
 }
 
 function readCandidate(response:unknown,key:string|undefined) {
-  if (!record(response) || Object.hasOwn(response,"error") || !Array.isArray(response.candidates) || response.candidates.length!==1)
-    throw protocol()
+  if (!record(response) || Object.hasOwn(response,"error")) throw protocol()
   if (response.promptFeedback!==undefined) {
     const f=response.promptFeedback
-    if (!record(f) || (f.blockReason!==undefined && f.blockReason!=="BLOCK_REASON_UNSPECIFIED") || f.blockReasonMessage) throw protocol()
+    if (!record(f)) throw protocol()
+    // A blocked prompt has no candidates at all: classify it before counting them.
+    if ((f.blockReason!==undefined && f.blockReason!=="BLOCK_REASON_UNSPECIFIED") || f.blockReasonMessage) throw refused()
     checkSafety(f.safetyRatings)
   }
+  if (!Array.isArray(response.candidates) || response.candidates.length!==1) throw protocol()
   const c:unknown=response.candidates[0]
+  // Thinking can consume the whole cap and leave a candidate without content.
+  if (record(c) && c.finishReason==="MAX_TOKENS") throw new Fault("PROVIDER_TRUNCATED")
+  if (record(c) && typeof c.finishReason==="string" && blocked.has(c.finishReason)) throw refused()
   if (!record(c) || c.finishReason!=="STOP" || (c.index!==undefined && c.index!==0) ||
       !record(c.content) || c.content.role!=="model" || !Array.isArray(c.content.parts) || !c.content.parts.length) throw protocol()
   checkSafety(c.safetyRatings)
@@ -83,7 +91,7 @@ export function createGeminiParticipant(m: GeminiConfig, lookupSecret:(name:stri
     async complete(messages,{signal,maxOutputTokens,onBytes,onUsage}) {
       const request=encodeMessages(messages,maxOutputTokens)
       const response=await postJson(dest,request,headers,signal,onBytes)
-      const text=readCandidate(response,key)
+      // A truncated or refused reply was still generated: report its usage first.
       if (record(response) && record(response.usageMetadata)) {
         const u=response.usageMetadata
         const inputTokens=tokenCount(u.promptTokenCount), visible=tokenCount(u.candidatesTokenCount)
@@ -92,7 +100,7 @@ export function createGeminiParticipant(m: GeminiConfig, lookupSecret:(name:stri
         const outputTokens=visible===undefined || thoughts===undefined ? undefined : tokenCount(visible+thoughts)
         if (inputTokens!==undefined || outputTokens!==undefined) onUsage?.({inputTokens,outputTokens})
       }
-      return text
+      return readCandidate(response,key)
     },
   }
 }

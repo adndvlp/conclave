@@ -59,7 +59,7 @@ test("M5 strict stdio: advertised output schema, checked recommendation/ballot/u
   assert.deepEqual(ballot.votes.map(v=>[v.actorId,v.proposalId,v.kind]).sort(),
     [["p0",r.recommendation.proposalId,"own"],["p1",r.recommendation.proposalId,"external"]])
   assert.equal(f.requests.length,4);assert.equal(r.budget.calls,f.requests.length)
-  assert.equal(r.budget.reservedTokens,4096);assert.equal(r.budget.observedTokens,32)
+  assert.equal(r.budget.reservedTokens,4*8192);assert.equal(r.budget.observedTokens,32)
   assert.match(r.transcript,/retain the verified plan/)
   for(const mutate of [o=>{delete o.schemaVersion},o=>o.schemaVersion=1,o=>o.coverage="undocumented",o=>o.unknown=true,
     o=>o.rounds.run="2",o=>o.budget.calls=-1,o=>o.recommendation.displayName=12,o=>o.recommendation.extra="unpublished",

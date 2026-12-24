@@ -1,7 +1,7 @@
 {
   "configVersion": 2,
   "rounds": 2,
-  "policy": { "parallel": 3, "maxCalls": 6, "reservedTokens": 6144, "retries": 0 },
+  "policy": { "parallel": 3, "retries": 0, "deadlineMs": 300000 },
   "members": [
     {
       "id": "reviewer-a",
@@ -9,7 +9,6 @@
       "adapter": "openai-compatible",
       "model": "replace-with-chat-model",
       "endpoint": "https://api.openai.com/v1/chat/completions",
-      "tokenParameter": "max_completion_tokens",
       "secretRef": "OPENAI_API_KEY"
     },
     {
@@ -17,6 +16,7 @@
       "name": "Revisión B",
       "adapter": "anthropic",
       "model": "replace-with-claude-model",
+      "maxOutputTokens": 16384,
       "endpoint": "https://api.anthropic.com/v1/messages",
       "secretRef": "ANTHROPIC_API_KEY"
     },

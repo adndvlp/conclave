@@ -5,7 +5,7 @@ import { createParticipant } from "./adapters/factory.ts"
 import { parseSecretOrigins } from "./adapters/secret-origins.ts"
 import { loadConfig } from "./config.ts"
 import { runBreakingTeams, runDebate } from "./debate.ts"
-import { Fault, RequestScope, failureCode, truncateUtf8 } from "./policy.ts"
+import { Fault, MAX_DEADLINE_MS, RequestScope, failureCode, truncateUtf8 } from "./policy.ts"
 
 import type { ErrorCode } from "./policy.ts"
 import { errorV2, projectV2, resultSchema, traceCollector } from "./transport/result-v2.ts"
@@ -53,7 +53,7 @@ async function deliberate(version:1|2, {task,context,mode}:{task:string;context?
   busy = true
   const hardLimit = new AbortController()
   // Config may choose a shorter duration; elapsed time loading it counts toward that deadline.
-  const timer = setTimeout(() => hardLimit.abort(new Fault("DEADLINE")), 300_000)
+  const timer = setTimeout(() => hardLimit.abort(new Fault("DEADLINE")), MAX_DEADLINE_MS)
   timer.unref()
   const outer = AbortSignal.any([signal, disconnected.signal, hardLimit.signal])
   let scope: RequestScope | undefined

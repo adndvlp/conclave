@@ -30,8 +30,9 @@ test("config: only unversioned documents migrate in memory; unknown legacy names
   for (const change of [o=>o.unknown=1,o=>o.members[0].unknown=1,o=>o.members[0].apiKeyEnv="OPENAI_API_KEY",
     o=>o.configVersion=1,o=>o.configVersion=3,o=>o.members[1].id="a",o=>o.members[0].adapter="unimplemented",
     o=>o.members[0].secretRef="GITHUB_TOKEN",o=>o.members[0].secretRef="PATH",o=>o.members[0].secretRef="CONCLAVE_CONFIG",
-    o=>o.policy={parallel:9},o=>o.policy={maxCalls:73},o=>o.policy={reservedTokens:65537},o=>o.policy={deadlineMs:300001},
-    o=>o.policy={providerTimeoutMs:60001},o=>o.policy={retries:2},o=>o.policy={typo:1},o=>o.members[0].apiKey="secret-marker"]) {
+    o=>o.policy={parallel:9},o=>o.policy={maxCalls:73},o=>o.policy={reservedTokens:4_718_593},o=>o.policy={deadlineMs:900_001},
+    o=>o.policy={providerTimeoutMs:600_001},o=>o.members[0].maxOutputTokens=1023,o=>o.members[0].maxOutputTokens=65_537,
+    o=>Object.assign(o.members[0],{contextTokens:4096,maxOutputTokens:4096}),o=>o.policy={retries:2},o=>o.policy={typo:1},o=>o.members[0].apiKey="secret-marker"]) {
     const v = version2(); change(v); assert.throws(()=>parseConfig(v),invalid)
   }
   const raw = legacy(); raw.members[0].apiKey="secret-marker"
@@ -53,6 +54,29 @@ test("config: duplicate display names are qualified, references are scoped, caps
   assert.deepEqual(p.model.capabilities,{reasoning:true})
   assert.throws(()=>createParticipant(m[0],()=>undefined,trust),invalid)
   assert.throws(()=>createParticipant(m[0],()=>"synthetic\r\nheader",trust),invalid)
+})
+
+test("config: one reply cap per member covers reasoning; declared window and legacy endpoints bound the default", () => {
+  const cap=extra=>{
+    const data=version2();Object.assign(data.members[0],extra)
+    return createParticipant(parseConfig(data).members[0],()=>undefined).model.limit.output
+  }
+  assert.deepEqual([{},{capabilities:{reasoning:true}},{capabilities:{reasoning:true},contextTokens:16_000},{contextTokens:6_000},
+    {maxOutputTokens:32_000},{contextTokens:40_000,maxOutputTokens:32_000}].map(cap),[8_192,16_384,8_000,3_000,32_000,32_000])
+  const old=legacy();old.members[1].maxOutputTokens=9_000
+  const c=parseConfig(old)
+  assert.deepEqual(c.warnings,[])
+  assert.deepEqual(c.members.map(m=>createParticipant(m,()=>undefined).model.limit.output),[4_096,9_000])
+})
+
+test("config: OpenAI's own endpoint gets the token parameter its reasoning models require; explicit choice wins", () => {
+  const parameter=(endpoint,extra)=>{
+    const data=version2();Object.assign(data.members[0],{endpoint,...extra})
+    return parseConfig(data).members[0].tokenParameter
+  }
+  assert.equal(parameter("https://api.openai.com/v1/chat/completions"),"max_completion_tokens")
+  assert.equal(parameter("https://api.openai.com/v1/chat/completions",{tokenParameter:"max_tokens"}),"max_tokens")
+  assert.equal(parameter("https://api.deepseek.com/chat/completions"),"max_tokens")
 })
 
 test("secrets: grant verified before any secret lookup, exact normalized origins only, no customer override of vendor bindings", () => {

@@ -6,7 +6,7 @@ import type { ModelMessage, Participant } from "./schema.ts"
 export const ERROR_CODES = [
   "INVALID_CONFIG", "INVALID_INPUT", "BUSY", "CANCELLED", "DEADLINE",
   "BUDGET_EXHAUSTED", "PROVIDER_TIMEOUT", "PROVIDER_AUTH", "PROVIDER_RATE_LIMIT", "PROVIDER_UNAVAILABLE",
-  "PROVIDER_HTTP", "PROVIDER_NETWORK", "PROVIDER_PROTOCOL", "RESPONSE_LIMIT", "CONTEXT_LIMIT",
+  "PROVIDER_HTTP", "PROVIDER_NETWORK", "PROVIDER_PROTOCOL", "PROVIDER_TRUNCATED", "PROVIDER_REFUSED", "RESPONSE_LIMIT", "CONTEXT_LIMIT",
   "PROVIDER_FAILED", "INVALID_SIGNAL", "NO_QUORUM", "PROVIDERS_FAILED", "INTERNAL",
 ] as const
 export type ErrorCode = (typeof ERROR_CODES)[number]
@@ -36,6 +36,16 @@ export function truncateUtf8(s:string, max:number, marker="[truncated]\n"):strin
   while(offset<bytes.length && (bytes[offset]&0xc0)===0x80) offset++
   return marker+bytes.toString("utf8",offset)
 }
+
+// The output cap of one turn covers hidden reasoning plus the visible reply. It is a
+// ceiling sent to the provider, not a target: only generated tokens are produced.
+export const DEFAULT_OUTPUT_TOKENS = 8_192
+export const MAX_OUTPUT_TOKENS = 65_536
+const MIN_TURN_TOKENS = 1_024
+const MAX_CALLS = 72
+export const MAX_RESERVED_TOKENS = MAX_CALLS * MAX_OUTPUT_TOKENS
+export const MAX_DEADLINE_MS = 900_000
+export const MAX_PROVIDER_TIMEOUT_MS = 600_000
 
 export type PolicyOptions = Partial<{
   parallel:number; maxCalls:number; reservedTokens:number; deadlineMs:number;
@@ -96,12 +106,16 @@ export class RequestScope {
     this.#random=hooks.random??Math.random
     this.#event=hooks.event
     this.startedAt=startedAt??this.#now()
-    const calls=mode==="debate"?40:72
+    const calls=mode==="debate"?40:MAX_CALLS
+    const deadlineMs=setting(options.deadlineMs,150_000,1,MAX_DEADLINE_MS)
     this.options=Object.freeze({
-      parallel:setting(options.parallel,4,1,8),maxCalls:Math.min(calls,setting(options.maxCalls,calls,1,72)),
-      reservedTokens:setting(options.reservedTokens,24576,1,65536),
-      deadlineMs:setting(options.deadlineMs,150000,1,300000),
-      providerTimeoutMs:setting(options.providerTimeoutMs,60000,1,60000),retries:setting(options.retries,0,0,1)
+      parallel:setting(options.parallel,4,1,8),maxCalls:Math.min(calls,setting(options.maxCalls,calls,1,MAX_CALLS)),
+      // Without an explicit budget the ceiling is maxCalls times each member's cap, so
+      // the configured plan always fits. An explicit budget is shared by turnTokens().
+      reservedTokens:setting(options.reservedTokens,Infinity,1,MAX_RESERVED_TOKENS),
+      deadlineMs,
+      // Follows the deadline: one silent provider can stall two rounds, never all of them.
+      providerTimeoutMs:setting(options.providerTimeoutMs,Math.min(MAX_PROVIDER_TIMEOUT_MS,Math.ceil(deadlineMs*0.4)),1,MAX_PROVIDER_TIMEOUT_MS),retries:setting(options.retries,0,0,1)
     })
     this.deadlineAtMs=this.startedAt+this.options.deadlineMs
     this.signal=hostSignal?AbortSignal.any([hostSignal,this.#controller.signal]):this.#controller.signal
@@ -122,6 +136,14 @@ export class RequestScope {
     if(this.signal.aborted || this.#closed) throw new Fault(this.signal.reason instanceof Fault && this.signal.reason.code==="DEADLINE"?"DEADLINE":"CANCELLED")
   }
   get exhausted(){ return this.#exhausted }
+  /** Output cap for one turn when `planned` calls (this phase included) are still ahead.
+   * An explicit budget is split evenly so that it lasts until the end of the plan; the
+   * floor stops it from degrading into replies too short to contain a vote. */
+  turnTokens(p:Participant,planned:number):number{
+    const calls=Math.max(1,Math.min(planned,this.options.maxCalls-this.#slots))
+    const share=Math.floor((this.options.reservedTokens-this.#reserved)/calls)
+    return Math.min(p.model.limit?.output??DEFAULT_OUTPUT_TOKENS,Math.max(MIN_TURN_TOKENS,share))
+  }
   summary(){
     return {requestId:this.requestId,phaseAttempts:{...this.#phaseCounts},attempts:this.#attempts,reservedAttempts:this.#slots,reservedTokens:this.#reserved,peakConcurrency:this.#peak,
       providerBytes:this.#providerBytes,textBytes:this.#textBytes,usageReports:this.#usageReports,observedInputTokens:this.#observedInputTokens,
