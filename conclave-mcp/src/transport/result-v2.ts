@@ -3,6 +3,7 @@
  * across this boundary. Decisions and ballots come from the engine, not text. */
 import { z } from "zod/v4"
 import type { BreakingTeamsResult, DebateResult } from "../debate.ts"
+import { clip } from "../domain/ballot.ts"
 import { ERROR_CODES, Fault, MAX_RESERVED_TOKENS, truncateUtf8 } from "../policy.ts"
 import type { ErrorCode, PolicyEvent, RequestScope } from "../policy.ts"
 
@@ -18,14 +19,18 @@ const eventType = z.enum(["request_started","phase_started","round_finished","vo
 const traceEntry = z.strictObject({type:eventType,offsetMs:z.number().nonnegative(),phase:phase.optional(),
   round:integer(4).optional(),attempt:integer(72).optional(),code:code.optional(),participantId:id.optional()})
 const vote = z.union([
-  z.strictObject({actorId:id,kind:z.enum(["own","external"]),proposalId}),
+  // No reason: the vote is the act of proposing, or the reply had to be shortened.
+  z.strictObject({actorId:id,kind:z.enum(["own","external"]),proposalId,reason:strings(1000).optional()}),
   z.strictObject({actorId:id,kind:z.literal("split"),team:strings(64)}),
-  z.strictObject({actorId:id,kind:z.literal("team"),teamId:id,synthesisId:proposalId}),
+  z.strictObject({actorId:id,kind:z.literal("team"),teamId:id,synthesisId:proposalId,approvedBy:z.array(id).min(1).max(8)}),
 ])
 const ballot = z.strictObject({phase,round:integer(4),teamId:id.optional(),synthesisId:proposalId.optional(),
   eligible:z.array(id).min(2).max(8),quorum:integer(8),votes:z.array(vote).max(8)})
 const candidate = z.strictObject({participantId:id,displayName:strings(144),proposalId,proposal:strings(32768),
   rationale:strings(32768),confidence:z.enum(["provisional","quorum"])})
+const proposal = z.strictObject({proposalId,participantId:id,round:integer(4),teamId:id.optional(),text:strings(4000)})
+const consideration = z.strictObject({participantId:id,phase,round:integer(4),teamId:id.optional(),proposalId:proposalId.optional(),
+  kind:z.enum(["QUESTION","CHALLENGE","BUILD","SYNTHESIZE","EXTEND","BROADCAST"]),text:strings(1000)})
 const failure = z.strictObject({participantId:id,phase,round:integer(4),code,teamId:id.optional()})
 export const resultSchema = z.strictObject({
   schemaVersion:z.literal(2),requestId:z.uuid(),requestedMode:mode,effectiveMode:mode.nullable(),
@@ -33,7 +38,7 @@ export const resultSchema = z.strictObject({
   stopReason:z.enum(["quorum","round_limit","no_eligible","failed","budget_exhausted","cancelled","deadline"]),
   converged:z.boolean(),recommendation:candidate.nullable(),
   rounds:z.strictObject({planned:integer(4),run:integer(4),global:integer(4)}),
-  ballots:z.array(ballot).max(21),failures:z.array(failure).max(80),
+  ballots:z.array(ballot).max(21),proposals:z.array(proposal).max(32),considerations:z.array(consideration).max(64),failures:z.array(failure).max(80),
   budget:z.strictObject({calls:integer(72),reservedTokens:integer(MAX_RESERVED_TOKENS),durationMs:z.number().nonnegative(),
     peakConcurrency:integer(8),usageReports:integer(72),observedTokens:z.number().int().nonnegative().optional()}),
   subteams:z.array(z.strictObject({id,focus:strings(400),name:strings(64),status:z.enum(["working","done","blocked"]),
@@ -65,7 +70,7 @@ function base(c:Context):V2 {
   const stats = c.scope?.summary(), durationMs = Math.max(0,Math.floor(performance.now()-c.startedAt))
   return {schemaVersion:2,requestId:stats?.requestId??c.requestId,requestedMode:c.requested,effectiveMode:null,
     coverage:"failed",decision:"none",stopReason:"failed",converged:false,recommendation:null,
-    rounds:{planned:c.planned,run:0,global:0},ballots:[],failures:[],subteams:[],fallbackReason:null,
+    rounds:{planned:c.planned,run:0,global:0},ballots:[],proposals:[],considerations:[],failures:[],subteams:[],fallbackReason:null,
     budget:{calls:stats?.attempts??0,reservedTokens:stats?.reservedTokens??0,durationMs,
       peakConcurrency:stats?.peakConcurrency??0,usageReports:stats?.usageReports??0,
       ...(stats?.usageReports ? {observedTokens:stats.observedInputTokens+stats.observedOutputTokens} : {})},
@@ -113,10 +118,14 @@ export function projectV2(c:Context,r:Result) {
   for(const b of ("ballots" in r?r.ballots:r.localBallots)) {
     const local="teamId" in b && typeof b.teamId==="string"
     data.ballots.push({phase:local?"local":"debate",round:b.round,...(local?{teamId:b.teamId as string}:{}),
-      eligible:b.electorate,quorum:b.quorum,votes:b.votes.map(v=>({kind:v.kind,actorId:v.actorId,proposalId:v.proposalId}))})
+      eligible:b.electorate,quorum:b.quorum,votes:b.votes.map(v=>({kind:v.kind,actorId:v.actorId,proposalId:v.proposalId,...(v.reason===undefined?{}:{reason:v.reason})}))})
   }
   for(const b of teams?.globalBallots??[]) data.ballots.push({phase:"global",round:b.round,
     synthesisId:b.snapshot.id,eligible:b.electorate,quorum:b.quorum,votes:b.votes.map(v=>({kind:"team",...v}))})
+  const team=(x:object)=>"teamId" in x && typeof x.teamId==="string" ? {teamId:x.teamId} : {}
+  data.proposals=r.proposals.map(p=>({proposalId:p.id,participantId:p.actorId,round:p.round,...team(p),text:p.text}))
+  data.considerations=r.considerations.map(n=>({participantId:n.actorId,phase:"phase" in n?n.phase as "local"|"global":"debate",round:n.round,...team(n),
+    ...(n.proposalId===undefined?{}:{proposalId:n.proposalId}),kind:n.kind,text:n.text}))
   if(r.coverage==="failed") {
     const effectiveFailures=data.failures.filter(f=>f.phase!=="formation")
     data.error=effectiveFailures.length && effectiveFailures.every(f=>f.code==="INVALID_SIGNAL") ?
@@ -127,18 +136,24 @@ export function projectV2(c:Context,r:Result) {
   data.transcript=r.thread
   data.truncated ||= r.transcriptTruncated
   let reply=transport(data), allowance=Buffer.byteLength(data.transcript)
-  // Never elide votes, electorate or the exact approved proposal to satisfy the
-  // byte cap. History and optional trace detail are the only lossy projections.
+  // Never elide votes, electorate or the exact recommended plan to satisfy the byte cap.
+  // The transcript goes first: everything decisive in it is also a structured field.
   while(Buffer.byteLength(JSON.stringify(reply))>MAX_V2_REPLY_BYTES && allowance>0) {
     allowance=Math.floor(allowance/2)
     data.transcript=truncateUtf8(r.thread,allowance,"[Earlier transcript truncated]\n")
     data.truncated=true
     reply=transport(data)
   }
-  if(Buffer.byteLength(JSON.stringify(reply))>MAX_V2_REPLY_BYTES){
-    data.trace=data.trace.filter(e=>!e.type.startsWith("provider_") && e.type!=="vote_rejected")
-    data.truncated=true; reply=transport(data)
-    if(Buffer.byteLength(JSON.stringify(reply))>MAX_V2_REPLY_BYTES) throw new Fault("RESPONSE_LIMIT")
+  for(const shorten of [
+    ()=>{data.trace=data.trace.filter(e=>!e.type.startsWith("provider_") && e.type!=="vote_rejected")},
+    ()=>{for(const p of data.proposals)p.text=clip(p.text,600)},
+    ()=>{for(const n of data.considerations)n.text=clip(n.text,300)},
+    ()=>{for(const b of data.ballots)for(const v of b.votes)if("reason" in v&&v.reason!==undefined)v.reason=clip(v.reason,120)},
+    ()=>{data.proposals=[]},
+  ]){
+    if(Buffer.byteLength(JSON.stringify(reply))<=MAX_V2_REPLY_BYTES)return reply
+    shorten();data.truncated=true;reply=transport(data)
   }
+  if(Buffer.byteLength(JSON.stringify(reply))>MAX_V2_REPLY_BYTES) throw new Fault("RESPONSE_LIMIT")
   return reply
 }

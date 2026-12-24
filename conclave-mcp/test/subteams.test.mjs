@@ -25,8 +25,11 @@ test("FR06: formation is a fixed explicit majority; invites are exact and claims
 
 test("FR06: invalid or stale synthesis reference and unconfirmed scope never ratify",()=>{
   const id="synthesis:2"
-  for(const s of ["PASS","PASS:synthesis:2",wire({type:"PASS",synthesisId:"earlier",approved:true}),wire({type:"PASS",synthesisId:id}),wire({type:"PASS",synthesisId:id,approved:true,extra:1}),"BROADCAST:issue\n"+wire({type:"PASS",synthesisId:id,approved:true})]) assert.equal(readGlobal(s,id),null)
+  for(const s of ["PASS:synthesis:2",wire({type:"PASS",synthesisId:"earlier",approved:true}),wire({type:"PASS",synthesisId:id}),wire({type:"PASS",synthesisId:id,approved:true,extra:1}),"BROADCAST:issue\n"+wire({type:"PASS",synthesisId:id,approved:true})]) assert.equal(readGlobal(s,id),null)
   assert.equal(readGlobal(wire({type:"PASS",synthesisId:id,approved:false}),id).approved,false)
+  assert.equal(readGlobal(wire({type:"PASS",synthesisId:id,approved:false,reason:" order "}),id).reason,"order")
+  // An abstention is a valid reply, never an approval.
+  for(const s of ["PASS",wire({type:"PASS"})]) assert.deepEqual(readGlobal(s,id),{type:"PASS"})
 })
 
 function groupFixture({blocked=false, stale=false, capture=[]}={}){
@@ -42,9 +45,7 @@ function groupFixture({blocked=false, stale=false, capture=[]}={}){
         return wire({type:index%2===0?"LEAD":"SUPPORT",proposalId:lead+":1:1",reason:"evidence"})
       }
       if(x.globalRound===1)return id==="A"?wire({type:"BROADCAST",message:"Coordinate scope"}):"PASS"
-      const doc=JSON.parse(x.synthesis.text)
-      assert.deepEqual(doc.map(t=>t.teamId),["team-1","team-2","team-3"])
-      if(x.representative!==id) return wire({type:"PASS",synthesisId:x.synthesis.id,approved:true})
+      assert.deepEqual(x.synthesis.text.match(/^## team-\d/gm),["## team-1","## team-2","## team-3"])
       if(stale && id==="A")return wire({type:"PASS",synthesisId:"synthesis:1",approved:true})
       return wire({type:"PASS",synthesisId:x.synthesis.id,approved:true})
     }
@@ -58,8 +59,13 @@ test("FR06: fixed representative electorate and immutable synthesis; local prove
   assert.deepEqual(b.electorate,["team-1","team-2","team-3"])
   assert.deepEqual(b.votes.map(v=>v.actorId),["A","C","E"])
   assert.ok(b.votes.every(v=>v.synthesisId===b.snapshot.id))
-  const t=JSON.parse(b.snapshot.text)[0]
-  assert.deepEqual([t.candidate.proposalId,t.candidate.text,t.issues[0].actorId],["A:1:1","Proposal A","B"])
+  assert.deepEqual(b.votes.map(v=>v.approvedBy),[["A","B"],["C","D"],["E","F"]])
+  assert.match(b.snapshot.text,/^## team-1: scope-0\n\nFocus: .+\nMembers: User A, User B\nPlan A:1:1 by User A, approved by the team\n\nProposal A\n\nNotes for the other teams:\n- User A: Coordinate scope\n\n## team-2/)
+  assert.equal(r.recommendation.proposal,b.snapshot.text)
+  // What was asked and warned along the way stays available, with its author and phase.
+  assert.deepEqual(r.considerations.map(n=>[n.actorId,n.phase,n.round,n.kind,n.text]),[["B","local",1,"QUESTION","Check B"],["D","local",1,"QUESTION","Check D"],
+    ["F","local",1,"QUESTION","Check F"],["A","global",1,"BROADCAST","Coordinate scope"]])
+  assert.match(r.globalBallots[0].snapshot.text,/Open issues:\n- User B \(QUESTION\): Check B/)
   assert.ok(calls.find(x=>x.id==="C"&&x.round===2).messages.some(m=>m.actorId==="A"&&m.id==="broadcast:1:A"))
   assert.equal(calls.find(x=>x.id==="A"&&x.round===2).messages.length,0)
   for(const teams of reports)for(const team of teams)for(const sig of team.signals){
@@ -140,4 +146,42 @@ test("FR06: a broadcast after local approval reopens recipients and requires a f
   assert.deepEqual(blocked.deliveredBroadcastIds,[])
   assert.deepEqual(blocked.reviewedBroadcastIds,[])
   assert.notEqual(ended.recommendation?.participantId,"C")
+  assert.match(ended.recommendation.rationale,/Open objections: A: Consider backward compatibility/)
+})
+
+test("FR06: every member votes on the synthesis; one voice neither certifies nor vetoes a team",async()=>{
+  const run=async(global,n=6)=>{
+    const seen=[], ids=["A","B","C","D","E","F"].slice(0,n)
+    const r=await runBreakingTeams(ids.map((id,i)=>({model:{id,name:id,providerID:"fixture"}, async complete(messages){
+      const x=JSON.parse(messages[1].content),half=n/2,lead=i<half?"A":ids[half]
+      if(x.phase==="formation")return wire({type:"SPLIT",teams:[{team:"x",focus:"X",members:ids.slice(0,half)},{team:"y",focus:"Y",members:ids.slice(half)}]})
+      if(x.phase==="local"&&x.round===1)return wire({type:"PROPOSE",text:"Plan "+id})
+      if(x.phase==="local")return wire({type:id===lead?"LEAD":"SUPPORT",proposalId:lead+":1:1",reason:"checked"})
+      seen.push([id,x.globalRound,x.synthesis.id,x.quorum])
+      return x.globalRound===1?wire({type:"PASS"}):wire(global(id,x))
+    }})),"fixture")
+    return {r,seen}
+  }
+  const yes=x=>({type:"PASS",synthesisId:x.synthesis.id,approved:true})
+  const all=await run((_,x)=>yes(x))
+  assert.equal(all.r.decision,"consensus")
+  const shown=all.seen.filter(s=>s[1]===2)
+  assert.deepEqual([shown.map(s=>s[0]).sort().join(""),new Set(shown.map(s=>s[2])).size,shown[0][3]],["ABCDEF",1,2])
+  assert.equal(shown[0][2],all.r.recommendation.proposalId)
+  // The author of each plan is not enough, and neither is the rest of the team without its author.
+  const alone=(await run((id,x)=>"AD".includes(id)?yes(x):{type:"PASS"})).r
+  assert.deepEqual([alone.decision,alone.globalBallots.at(-1).votes.length],["best_effort",0])
+  const without=(await run((id,x)=>id==="D"?{type:"PASS"}:yes(x))).r
+  assert.deepEqual([without.decision,without.uncoveredTeams],["best_effort",["team-2"]])
+  // An outvoted member does not block the result, but the caller sees the objection.
+  for(const objection of [{type:"BROADCAST",message:"Rollback is missing"},{type:"PASS",approved:false,reason:"Rollback is missing"}]) {
+    const {r}=await run((id,x)=>id!=="B"?yes(x):objection.type==="PASS"?{...objection,synthesisId:x.synthesis.id}:objection)
+    assert.deepEqual([r.decision,r.globalBallots.at(-1).votes.map(v=>v.approvedBy)],["consensus",[["A","C"],["D","E","F"]]])
+    assert.match(r.recommendation.rationale,/Open objections: B: Rollback is missing/)
+    const {actorId,phase,round,kind,text,teamId}=r.considerations.at(-1)
+    assert.deepEqual([actorId,phase,round,kind,text,teamId],["B","global",2,objection.type==="PASS"?"CHALLENGE":"BROADCAST","Rollback is missing","team-1"])
+  }
+  // In a team of two, both must agree.
+  const pair=(await run((id,x)=>id==="B"?{type:"BROADCAST",message:"Rollback is missing"}:yes(x),4)).r
+  assert.deepEqual([pair.decision,pair.globalBallots.at(-1).votes.map(v=>v.teamId)],["best_effort",["team-2"]])
 })

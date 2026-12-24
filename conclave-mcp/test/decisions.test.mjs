@@ -65,13 +65,44 @@ test("FR04: all PASS is complete but indecisive; truncated model output cannot e
   assert.ok(r.failures.some(f=>f.code==="RESPONSE_LIMIT"))
 })
 
-test("FR04: three actors require two ratifiers; valid proposer response suffices when both supporters ratify", async () => {
-  const yes=await runDebate(members([["A","PROPOSE:plan","PASS"],["B","PASS","SUPPORT:A:yes"],["C","PASS","ALIGN:A:yes"]]),"fixture")
-  assert.equal(yes.decision,"consensus")
-  assert.deepEqual(yes.ballots.at(-1).votes.map(v=>v.actorId),["p1","p2"])
+test("FR04: a quorum includes the author's own confirmation; an author who abstains, objects or fails leaves the plan provisional", async () => {
+  const yes=await runDebate(members([["A","PROPOSE:plan","LEAD:tested"],["B","PASS","SUPPORT:A:yes"],["C","PASS","PASS"]]),"fixture")
+  assert.deepEqual([yes.decision,yes.recommendation.confidence],["consensus","quorum"])
+  assert.deepEqual(yes.ballots.at(-1).votes.map(v=>v.actorId),["p0","p1"])
+  for(const author of ["PASS","CHALLENGE:it loses data"]) {
+    const no=await runDebate(members([["A","PROPOSE:plan",author],["B","PASS","SUPPORT:A:yes"],["C","PASS","ALIGN:A:yes"]]),"fixture")
+    assert.deepEqual([no.decision,no.stopReason,no.recommendation.proposalId,no.recommendation.confidence],["best_effort","round_limit","p0:1:1","provisional"])
+    assert.equal(no.recommendation.rationale.includes("Open objections: A: it loses data"),author!=="PASS")
+  }
   const offline=await runDebate(members([["A","PROPOSE:plan",null],["B","PASS","SUPPORT:A:yes"],["C","PASS","ALIGN:A:yes"]]),"fixture")
   assert.equal(offline.coverage,"partial")
   assert.deepEqual([offline.decision,offline.recommendation.proposalId,offline.recommendation.confidence],["best_effort","p0:1:1","provisional"])
+})
+
+test("FR04: reasons and objections reach the caller; a plan its own author withdraws ranks last", async () => {
+  const r=await runDebate(["p0","p1","p2"].map((id,i)=>({model:{id,name:"M"+i,providerID:"fixture"},async complete(messages){
+    const {round}=JSON.parse(messages[1].content)
+    if(round===1)return line({type:"PROPOSE",text:"plan "+id})
+    if(round===2)return line([{type:"LEAD",proposalId:"p0:1:1",reason:"covers retries"},{type:"SUPPORT",proposalId:"p0:1:1",reason:"smaller change"},
+      {type:"CHALLENGE",proposalId:"p0:1:1",reason:"fails on an empty file"}][i])
+    throw Error("a quorum ends the debate")
+  }})),"fixture")
+  assert.equal(r.decision,"consensus")
+  assert.equal(r.recommendation.rationale,"2/3 distinct ratifications in round 2; quorum 2.\nIn favour: M0: covers retries | M1: smaller change\nOpen objections: M2: fails on an empty file")
+  assert.deepEqual(r.considerations,[{actorId:"p2",round:2,kind:"CHALLENGE",text:"fails on an empty file",proposalId:"p0:1:1"}])
+  assert.deepEqual(r.ballots.at(-1).votes.map(v=>v.reason),["covers retries","smaller change"])
+
+  const withdrawn=await runDebate(["p0","p1","p2"].map((id,i)=>({model:{id,name:"M"+i,providerID:"fixture"},async complete(messages){
+    const {round}=JSON.parse(messages[1].content)
+    if(round===1)return i<2?line({type:"PROPOSE",text:"plan "+id}):"PASS"
+    return line([{type:"CHALLENGE",proposalId:"p0:1:1",reason:"it cannot be rolled back"},{type:"SUPPORT",proposalId:"p0:1:1",reason:"simple"},{type:"PASS"}][i])
+  }})),"fixture")
+  assert.deepEqual([withdrawn.decision,withdrawn.recommendation.proposalId],["best_effort","p1:1:1"])
+  // With nothing else to offer it is still shown, and says so.
+  const only=await runDebate(members([["A","PROPOSE:plan",line({type:"CHALLENGE",proposalId:"p0:1:1",reason:"wrong"})],["B","PASS"]]),"fixture")
+  assert.match(only.recommendation.rationale,/Its own author objects to it\.\nOpen objections: A: wrong/)
+  // A reference must name a visible plan.
+  assert.equal(readBallot(line({type:"BUILD",proposalId:"p9:1:1",reason:"x"}),2,"p0",[{id:"p0",name:"A"}],[]),null)
 })
 
 test("FR05: a failed, empty or weaker later round never erases the best supported plan; a better one replaces it", async () => {

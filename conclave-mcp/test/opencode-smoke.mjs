@@ -74,8 +74,8 @@ export function verifyFixture(replies, callId, contract) {
     const final=value.ballots.at(-1)
     assert.deepEqual([final.phase,final.round,final.quorum,final.eligible],["debate",2,2,["alpha","beta"]])
     assert.deepEqual(final.votes,[
-      {actorId:"alpha",kind:"own",proposalId:"alpha:1:1"},
-      {actorId:"beta",kind:"external",proposalId:"alpha:1:1"},
+      {actorId:"alpha",kind:"own",proposalId:"alpha:1:1",reason:"tested"},
+      {actorId:"beta",kind:"external",proposalId:"alpha:1:1",reason:"evidence"},
     ])
   }
   return view

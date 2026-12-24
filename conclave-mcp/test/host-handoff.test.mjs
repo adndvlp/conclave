@@ -6,7 +6,7 @@ const candidate={participantId:"a",displayName:"A",proposalId:"a:1:1",proposal:"
 const base={schemaVersion:2,requestedMode:"debate",effectiveMode:"debate",coverage:"complete",decision:"consensus",
   converged:true,stopReason:"quorum",recommendation:candidate,error:null,rounds:{planned:2,run:2,global:0},
   ballots:[{phase:"debate",round:2,quorum:2,eligible:["a","b"],votes:[{kind:"own",actorId:"a",proposalId:"a:1:1"},
-    {kind:"external",actorId:"b",proposalId:"a:1:1"}]}],failures:[],budget:{calls:4,reservedTokens:100,durationMs:20,peakConcurrency:2,usageReports:0},
+    {kind:"external",actorId:"b",proposalId:"a:1:1",reason:"simpler"}]}],proposals:[],considerations:[],failures:[],budget:{calls:4,reservedTokens:100,durationMs:20,peakConcurrency:2,usageReports:0},
   subteams:[],fallbackReason:null,trace:[],transcript:"",truncated:false}
 const reply=(patch={})=>{const r={...base,requestId:randomUUID(),...patch};return {structuredContent:r,content:[{type:"text",text:JSON.stringify(r)}]}}
 const target={participantId:"a",providerID:"fixture",id:"chosen"},sig=()=>new AbortController().signal

@@ -73,7 +73,7 @@ for (const [label, globalReply] of [["all failed", null], ["all unparseable", "n
     assert.equal(r.converged,false)
     // The locally approved plans are not discarded either: they come back together, as provisional.
     assert.deepEqual([r.decision,r.recommendation.confidence,r.implementer.model.id],["best_effort","provisional","p0"])
-    assert.deepEqual(JSON.parse(r.recommendation.proposal).map(t=>t.candidate.text),["logic plan","docs plan"])
+    for(const text of ["## team-1: x","logic plan","## team-2: y","docs plan"])assert.ok(r.recommendation.proposal.includes(text),text)
   })
 }
 

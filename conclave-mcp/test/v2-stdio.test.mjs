@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
+import { randomUUID } from "node:crypto"
+import { runDebate } from "../src/debate.ts"
+import { MAX_V2_REPLY_BYTES, projectV2, resultSchema, traceCollector } from "../src/transport/result-v2.ts"
 import { fixture, within, LEGACY, V2 } from "./fixtures/v2-stdio.mjs"
 
 const fields = ["schemaVersion","requestId","requestedMode","effectiveMode","coverage","decision","stopReason",
-  "converged","recommendation","rounds","ballots","failures","budget","subteams","trace","transcript","truncated","error","fallbackReason"]
+  "converged","recommendation","rounds","ballots","proposals","considerations","failures","budget","subteams","trace","transcript","truncated","error","fallbackReason"]
 const strictKeys = (value, keys) => assert.deepEqual(Object.keys(value).sort(), [...keys].sort())
 const tuple = r => [r.coverage,r.decision,r.stopReason,r.converged]
 function wire(f, reply, isError=false) {
@@ -141,6 +144,9 @@ test("M5 stdio: split formation/local/global ratification preserve team scope; a
   assert.equal(last.synthesisId,r.recommendation.proposalId)
   assert.deepEqual(last.votes.map(v=>v.teamId).toSorted(),last.eligible.toSorted())
   assert.ok(last.votes.every(v=>v.kind==="team"&&v.synthesisId===last.synthesisId))
+  assert.deepEqual(last.votes.map(v=>v.approvedBy),[["p0","p1"],["p2","p3"]])
+  assert.deepEqual(r.proposals.map(p=>[p.teamId,p.proposalId,p.text]),[["team-1","p0:1:1","logic plan"],["team-1","p1:1:1","case"],
+    ["team-2","p2:1:1","docs plan"],["team-2","p3:1:1","note"]])
   assert.ok(r.ballots.filter(b=>b.phase==="local").every(b=>r.subteams.some(t=>t.id===b.teamId)))
 
   const flat=wire(f,await f.call(V2,"fallback",{mode:"subteams"}))
@@ -241,4 +247,20 @@ test("M5 stdio: bounded dual representation advertises transcript truncation wit
   assert.equal(r.recommendation.proposal,"retain the verified plan")
   assert.equal(r.ballots.at(-1).votes.length,2)
   assert.equal(r.budget.calls,4)
+})
+
+test("FR09: an oversized answer sheds copies and history first; the plan, its votes and every objection survive",async()=>{
+  const wide=n=>"\u6f22".repeat(n), line=o=>"CONCLAVE_SIGNAL "+JSON.stringify(o)
+  const r=await runDebate(Array.from({length:8},(_,i)=>({model:{id:"p"+i,name:"M"+i,providerID:"fixture"},async complete(messages){
+    const {round}=JSON.parse(messages[1].content)
+    if(round<4&&(i>0||round===1))return line({type:"PROPOSE",text:wide(4000)})
+    return i===7?line({type:"CHALLENGE",proposalId:"p0:1:1",reason:"no rollback "+wide(900)}):line({type:i?"SUPPORT":"LEAD",proposalId:"p0:1:1",reason:wide(1000)})
+  }})),"fixture","",4)
+  const reply=projectV2({requested:"debate",requestId:randomUUID(),startedAt:performance.now(),planned:4,log:traceCollector()},r), v=reply.structuredContent
+  assert.ok(Buffer.byteLength(JSON.stringify(reply))<=MAX_V2_REPLY_BYTES)
+  assert.ok(resultSchema.safeParse(v).success)
+  assert.deepEqual([v.decision,v.truncated,v.recommendation.proposal.length],["consensus",true,4000])
+  assert.equal(v.ballots.at(-1).votes.length,7)
+  assert.match(v.considerations.at(-1).text,/^no rollback/)
+  assert.ok(v.proposals.every(p=>p.text.length<=600&&p.text.endsWith("\u2026")))
 })

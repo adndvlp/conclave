@@ -1,6 +1,6 @@
 import { publicDescriptor } from "./domain/descriptor.ts"
 import { compareId, livePlans, majority, readBallot, resolveRound, strongest } from "./domain/ballot.ts"
-import type { BallotRound, Candidate, Coverage, Decision, Proposal, StopReason, Turn } from "./domain/ballot.ts"
+import type { BallotRound, Candidate, Coverage, Decision, Note, Proposal, StopReason, Turn } from "./domain/ballot.ts"
 import { coordinateTeams } from "./engine/subteams.ts"
 import type { SubTeam } from "./schema.ts"
 import type { ModelMessage, Participant } from "./schema.ts"
@@ -38,7 +38,7 @@ export type DebateResult = {
   coverage: Coverage
   stopReason: StopReason
   ballots: BallotRound[]
-  considerations: { actorId: string; round: number; kind: "QUESTION" | "CHALLENGE"; text: string }[]
+  considerations: Note[]
   proposals: Proposal[]
   failures: { participantId: string; round: number; code: ErrorCode }[]
   tied: boolean
@@ -109,7 +109,7 @@ export async function runDebate(
   let stopped = scope.halted()
   const failures: DebateResult["failures"] = []
   const ballots: BallotRound[] = []
-  const considerations: DebateResult["considerations"] = []
+  const considerations: Note[] = []
   for (let round = 1; round <= dynamicMax && !stopped; round++) {
     scope.phaseStarted("debate",round)
     rounds = round
@@ -135,7 +135,6 @@ export async function runDebate(
         failures.push({participantId:id,round,code})
         scope.rejected(code)
       }
-      if (ballot?.type === "QUESTION" || ballot?.type === "CHALLENGE") considerations.push({actorId:id, round, kind:ballot.type, text:ballot.reason})
       turns.push({actorId:id, signal:ballot, error:r.error})
       const label = ballot?.type ?? r.error ?? "INVALID_SIGNAL"
       progress.push({model:name,signal:label,text:r.text})
@@ -145,6 +144,7 @@ export async function runDebate(
     best = strongest(best, result)
     proposals = [...proposals, ...result.proposals.filter(p => p.round === round)]
     ballots.push(result.ballots)
+    considerations.push(...result.notes)
     scope.roundFinished()
     if (onProgress) await onProgress(round,dynamicMax,progress)
     if (cut) stopped = halted

@@ -2,9 +2,9 @@ import { RequestScope, isCut } from "../policy.ts"
 import type { ErrorCode } from "../policy.ts"
 import { publicDescriptor } from "../domain/descriptor.ts"
 import { INSTRUCTIONS, prompt, transcriptTracker } from "../prompts.ts"
-import { compareId, livePlans, majority, readBallot, resolveRound, strongest } from "../domain/ballot.ts"
-import type { BallotRound, Candidate, Coverage, Decision, Proposal, StopReason, Turn } from "../domain/ballot.ts"
-import { formTeams, readFormation, readGlobal, synthesisSnapshot } from "../domain/teams.ts"
+import { clip, compareId, livePlans, majority, readBallot, resolveRound, strongest } from "../domain/ballot.ts"
+import type { BallotRound, Candidate, Coverage, Decision, Note, Proposal, StopReason, Turn } from "../domain/ballot.ts"
+import { formTeams, readFormation, readGlobal, synthesisSnapshot, synthesisText } from "../domain/teams.ts"
 import type { Break, Split, TeamPlan } from "../domain/teams.ts"
 import type { ModelMessage, Participant, SubTeam } from "../schema.ts"
 import type { BreakingProgressCallback, ParticipantResult, RoundSignal, runDebate } from "../debate.ts"
@@ -12,10 +12,9 @@ import type { BreakingProgressCallback, ParticipantResult, RoundSignal, runDebat
 type Ask = (p:Participant, messages:()=>ModelMessage[], opts:{round:number;maxOutputTokens:number;scope:RequestScope;onChunk?:(name:string,text:string)=>void})=>Promise<ParticipantResult>
 type Failure = {participantId:string;round:number;phase:"formation"|"local"|"global"|"debate";teamId?:string;code:ErrorCode}
 type Broadcast = {id:string;fromTeam:string;actorId:string;globalRound:number;message:string}
-type Issue = {id:string;actorId:string;kind:"QUESTION"|"CHALLENGE";text:string}
-type Local = TeamPlan & SubTeam & { deliveredBroadcastIds:string[]; pendingBroadcastIds:string[]; reviewedBroadcastIds:string[]; members:Participant[]; proposals:Proposal[]; best:ReturnType<typeof resolveRound>; candidate:Candidate|null; ballots:BallotRound[]; issues:Issue[];progress:RoundSignal[] }
+type Local = TeamPlan & SubTeam & { deliveredBroadcastIds:string[]; pendingBroadcastIds:string[]; reviewedBroadcastIds:string[]; members:Participant[]; proposals:Proposal[]; best:ReturnType<typeof resolveRound>; candidate:Candidate|null; ballots:BallotRound[]; issues:Note[];progress:RoundSignal[] }
 type Snapshot = {id:string;text:string}
-type GlobalRound = {round:number;snapshot:Snapshot;electorate:string[];quorum:number;votes:{teamId:string;actorId:string;synthesisId:string}[]}
+type GlobalRound = {round:number;snapshot:Snapshot;electorate:string[];quorum:number;votes:{teamId:string;actorId:string;synthesisId:string;approvedBy:string[]}[]}
 type Inputs = {participants:Participant[]; task:string; initialThread:string; maxRounds:number; minRounds:number; maxSubTeams:number; globalRoundInterval:number; maxGlobalRounds:number;
   onProgress?:BreakingProgressCallback; onParticipantChunk?:(name:string,text:string,round:number)=>void; scope:RequestScope; context?:string}
 export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebate) {
@@ -29,6 +28,7 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
   // Snapshot once per run; order is the deterministic actor ID order above.
   const profiles=roster.map(publicDescriptor), profilesById=new Map(profiles.map(m=>[m.id,m]))
   const failures:Failure[]=[], localBallots:(BallotRound & {teamId:string})[]=[], globalBallots:GlobalRound[]=[]
+  const considerations:(Note&{phase:"local"|"global";teamId:string})[]=[]
   const history = transcriptTracker()
   let usableTurns=0, thread=history.append("",initialThread)
   const formationVotes=new Map<string,Break|Split>()
@@ -78,17 +78,19 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
     best:resolveRound(t.memberIDs.map(id=>byId.get(id)!.model),[],[],0,false),ballots:[],issues:[],progress:[]}))
   const broadcasts:Broadcast[]=[]
   let cycle=0, consensus=false, uncoveredTeams=teams.map(t=>t.id), stopped=scope.halted()
-  // Without a final ratified snapshot the team plans are still worth returning together.
-  const synthesisText=()=>JSON.stringify(teams.map(t=>({teamId:t.id,focus:t.focus,
-    origin:t.proposerIDs,members:t.memberIDs,locallyApproved:t.status==="done",
-    candidate:t.candidate&&{proposalId:t.candidate.proposalId,text:t.candidate.proposal,author:t.candidate.participantId},
-    issues:t.issues.map(i=>({...i,text:i.text.slice(0,256)})),broadcasts:broadcasts.filter(b=>b.fromTeam===t.id)})))
-  let eligible:Local[]=[]
+  const name=(id:string)=>byId.get(id)!.model.name
+  // Only what is still open: issues of the team's last round, notes of the last global one.
+  const document=()=>synthesisText(teams.map(t=>({id:t.id,name:t.name,focus:t.focus,members:t.memberIDs.map(name),approved:t.status==="done",
+    plan:t.candidate&&{author:t.candidate.displayName,proposalId:t.candidate.proposalId,text:t.candidate.proposal},
+    issues:t.issues.map(i=>({author:name(i.actorId),kind:i.kind,text:i.text})),
+    notes:broadcasts.filter(b=>b.fromTeam===t.id&&b.globalRound===globalBallots.length).map(b=>({author:name(b.actorId),text:b.message}))})))
+  let eligible:Local[]=[], current=false // no team has deliberated since the last global snapshot
   const report=()=>onProgress?.(teams.map(t=>({id:t.id,name:t.name,status:t.status,round:t.rounds,signals:[...t.progress]})),globalBallots.length)
   for(let round=1;round<=maxRounds&&!consensus&&!stopped;round++){
     scope.phaseStarted("local",round)
     ahead=(maxRounds-round+1)+(maxGlobalRounds-globalBallots.length)
     cycle=round
+    current=false
     const resultSets=await Promise.all(teams.map(t=>{
       t.progress=[]
       if(t.status==="done") return []
@@ -107,13 +109,14 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
         const m=r.participant.model
         const s=usable(r)?readBallot(r.text,t.rounds,m.id,t.members.map(p=>p.model),visible):null
         record(r,"local",round,!!s,t.id)
-        if(s?.type==="CHALLENGE"||s?.type==="QUESTION")t.issues.push({id:`${m.id}:${round}:issue`,actorId:m.id,kind:s.type,text:s.reason})
         turns.push({actorId:m.id,signal:s,error:r.error})
         t.progress.push({model:m.name,text:shown(r),signal:s?.type??"INVALID_OR_FAILED"})
         t.thread=history.append(t.thread,`\n[${m.id}]: ${shown(r)}\n`)
       }
       const res=resolveRound(t.members.map(p=>p.model),visible,turns,t.rounds,t.rounds>=minRounds&&!rows.some(isCut))
       t.best=strongest(t.best,res)
+      t.issues=res.notes
+      considerations.push(...res.notes.map(n=>({...n,phase:"local" as const,teamId:t.id})))
       t.proposals.push(...res.proposals.filter(p=>p.round===t.rounds)); t.candidate=t.best.recommendation; t.ballots.push(res.ballots)
       localBallots.push({...res.ballots,teamId:t.id})
       if(res.decision==="consensus"){
@@ -134,38 +137,41 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
     const g=globalBallots.length+1
     scope.phaseStarted("global",g)
     ahead=(maxRounds-round)+(maxGlobalRounds-g+1)
-    const synthesis=synthesisSnapshot(g,synthesisText())
+    const synthesis=synthesisSnapshot(g,document())
     const snapshot:GlobalRound={round:g,snapshot:synthesis,electorate:teams.map(t=>t.id),quorum:majority(teams.length),votes:[]}
-    globalBallots.push(snapshot)
-    // Teams without local consensus may send observations, never a ratification.
-    const speakers=teams.flatMap(t=>(t.status==="done"&&t.candidate?[byId.get(t.candidate.participantId)!]:t.members).map(p=>({p,t})))
+    // Every member reads the exact text that would be returned, not just one delegate per team.
+    const speakers=teams.flatMap(t=>t.members.map(p=>({p,t})))
     const rs=await Promise.all(speakers.map(({p,t})=>invoke(p,"global",INSTRUCTIONS.global,
-      {globalRound:g,roster:profiles,teamId:t.id,representative:t.status==="done"?t.candidate?.participantId:null,synthesis},g)))
+      {globalRound:g,plannedRounds:maxGlobalRounds,roster:profiles,teamId:t.id,quorum:majority(t.members.length),synthesis},g)))
     const haltedGlobal=scope.halted(), cut=rs.some(isCut)
-    eligible=[]
+    globalBallots.push(snapshot)
+    current=true
     for(const t of teams)t.progress=[]
-    let objection=false
-    for(const [i,r] of rs.entries()){
-      const {t,p}=speakers[i]
-      const s=usable(r)?readGlobal(r.text,synthesis.id):null
-      const rep=t.status==="done" && t.candidate?.participantId===p.model.id
-      const observerPass=!rep && usable(r) && readFormation(r.text,roster)?.type==="PASS"
-      const allowed=observerPass || (!!s&&(s.type==="BROADCAST"||rep))
-      record(r,"global",g,allowed,t.id)
-      t.progress.push({model:p.model.name,signal:allowed?(s?.type??"PASS"):"INVALID_OR_FAILED",text:shown(r)})
+    const replies=rs.map((r,i)=>({r,...speakers[i],s:usable(r)?readGlobal(r.text,synthesis.id):null}))
+    for(const {r,p,t,s} of replies){
+      record(r,"global",g,!!s,t.id)
+      t.progress.push({model:p.model.name,signal:s?.type??"INVALID_OR_FAILED",text:shown(r)})
       thread=history.append(thread,`\n[GLOBAL:${g}][${t.id}][${p.model.id}]: ${shown(r)}\n`)
-      if(!allowed||!s)continue
-      if(rep)eligible.push(t)
-      if(s.type==="BROADCAST"){
-        broadcasts.push({id:`broadcast:${g}:${p.model.id}`,fromTeam:t.id,actorId:p.model.id,globalRound:g,message:s.message})
-        objection=true
-      }else if(rep&&s.approved){
-        snapshot.votes.push({teamId:t.id,actorId:p.model.id,synthesisId:synthesis.id})
-      }
+      if(s?.type==="BROADCAST")broadcasts.push({id:`broadcast:${g}:${p.model.id}`,fromTeam:t.id,actorId:p.model.id,globalRound:g,message:s.message})
+      const text=s?.type==="BROADCAST"?s.message:s?.approved===false?s.reason:undefined
+      if(text)considerations.push({actorId:p.model.id,round:g,kind:s?.type==="BROADCAST"?"BROADCAST":"CHALLENGE",text,phase:"global",teamId:t.id})
     }
+    // A team ratifies when it has a plan of its own, that plan's author approves the
+    // synthesis and so does a majority of the team. Silence and errors approve nothing.
+    for(const t of teams){
+      const approvedBy=replies.filter(x=>x.t===t&&x.s?.type==="PASS"&&x.s.approved).map(x=>x.p.model.id)
+      if(t.status==="done"&&t.candidate&&approvedBy.includes(t.candidate.participantId)&&approvedBy.length>=majority(t.members.length))
+        snapshot.votes.push({teamId:t.id,actorId:t.candidate.participantId,synthesisId:synthesis.id,approvedBy})
+    }
+    const ratified=(t:Local)=>snapshot.votes.some(v=>v.teamId===t.id)
+    // The plan's author must have taken a position: a missing or undecided team is not covered.
+    eligible=teams.filter(t=>t.status==="done"&&replies.some(({p,s})=>p.model.id===t.candidate?.participantId&&(s?.type==="BROADCAST"||s?.synthesisId!==undefined)))
+    // An objection its own team outvoted stays visible but does not veto the others.
+    const objection=replies.some(x=>x.s?.type==="BROADCAST"&&!ratified(x.t))
+    consensus=!cut&&eligible.length===teams.length&&!objection&&snapshot.votes.length>=snapshot.quorum
     // Apply outgoing messages only after reducing the entire global snapshot;
     // an earlier speaker must not revoke another speaker's vote mid-round.
-    for(const msg of broadcasts.filter(m=>m.globalRound===g)){
+    if(!consensus)for(const msg of broadcasts.filter(m=>m.globalRound===g)){
       for(const target of teams.filter(t=>t.id!==msg.fromTeam)){
         target.crossTeamMessages.push(msg)
         target.pendingBroadcastIds.push(msg.id)
@@ -174,7 +180,6 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
     }
     eligible=eligible.filter(t=>t.status==="done" && !t.pendingBroadcastIds.length)
     uncoveredTeams=teams.filter(t=>!eligible.includes(t)).map(t=>t.id)
-    consensus=!cut&&uncoveredTeams.length===0&&!objection&&snapshot.votes.length>=snapshot.quorum
     scope.roundFinished()
     await report()
     if(cut){stopped=haltedGlobal;break}
@@ -183,17 +188,18 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
   }
   // A phase cut short leaves no fresh global decision, only the plans themselves.
   if(stopped){eligible=[];uncoveredTeams=teams.map(t=>t.id)}
-  const last=globalBallots.at(-1), text=consensus&&last?last.snapshot.text:synthesisText()
-  const synthesis=last?.snapshot.text===text?last.snapshot:synthesisSnapshot(globalBallots.length,text)
-  const votes=last?.snapshot===synthesis?last.votes:[]
+  const last=globalBallots.at(-1), final=current?last:undefined
+  const synthesis=final?.snapshot??synthesisSnapshot(globalBallots.length,document()), votes=final?.votes??[]
+  const open=considerations.filter(n=>n.phase==="global"&&n.round===last?.round).map(n=>`${name(n.actorId)}: ${clip(n.text,300)}`)
   const voted=(t:Local)=>Number(votes.some(v=>v.teamId===t.id))
-  const lead=teams.filter(t=>t.candidate).toSorted((a,b)=>voted(b)-voted(a)||Number(b.status==="done")-Number(a.status==="done")||
+  const lead=teams.filter(t=>t.candidate).toSorted((a,b)=>Number(b.status==="done")-Number(a.status==="done")||voted(b)-voted(a)||
     compareId(a.candidate!.participantId,b.candidate!.participantId))[0]?.candidate
   if(stopped==="deadline"&&!lead)scope.check()
   scope.halted()
   const candidate:Candidate|null=lead?{participantId:lead.participantId,displayName:lead.displayName,proposalId:synthesis.id,proposal:synthesis.text,
     confidence:consensus?"quorum":"provisional",
-    rationale:`${votes.length}/${teams.length} teams ratified ${synthesis.id}; quorum ${majority(teams.length)}. Uncovered: ${uncoveredTeams.join(", ")||"none"}. Pending broadcasts: ${teams.flatMap(t=>t.pendingBroadcastIds.map(id=>t.id+"/"+id)).join(", ")||"none"}.`}:null
+    rationale:`${votes.length}/${teams.length} teams ratified ${synthesis.id}; quorum ${majority(teams.length)}. Uncovered: ${uncoveredTeams.join(", ")||"none"}. Pending broadcasts: ${teams.flatMap(t=>t.pendingBroadcastIds.map(id=>t.id+"/"+id)).join(", ")||"none"}.`+
+      (open.length?`\nOpen objections: ${open.join(" | ")}`:"")}:null
   for(const t of teams)if(t.status!=="done"||uncoveredTeams.includes(t.id))t.status="blocked"
   await report()
   scope.halted()
@@ -205,7 +211,7 @@ export async function coordinateTeams(args:Inputs, ask:Ask, flat:typeof runDebat
   return {formationBallot,requestedMode:"subteams" as const,effectiveMode:"subteams" as const,fallbackReason:null,
     decision,coverage,stopReason,recommendation:candidate,implementer:candidate?byId.get(candidate.participantId)!:null,
     orderedParticipants:eligible.map(t=>byId.get(t.candidate!.participantId)!),converged:consensus,rounds:cycle,
-    globalRounds:globalBallots.length,subTeamImplementers,uncoveredTeams,localBallots,globalBallots,failures,
+    globalRounds:globalBallots.length,subTeamImplementers,uncoveredTeams,localBallots,globalBallots,failures,considerations,proposals:teams.flatMap(t=>t.proposals.map(p=>({...p,teamId:t.id}))),
     subTeams:teams.map(({members,proposals,progress,ballots,issues,candidate,best,...rest})=>rest),
     ...history.finish(thread+teams.map(t=>`\n=== ${t.name} ===\n${t.thread}`).join(""))}
 }

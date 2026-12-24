@@ -44,7 +44,7 @@ test("prompts: every directive shown to a member is accepted by the reader of th
   const id="synthesis:1:abc"
   const examples=text=>text.split("\n").filter(l=>l.startsWith("CONCLAVE_SIGNAL {")).map(l=>{
     let n=0,team=0
-    return l.slice(0,l.lastIndexOf("}")+1).replaceAll("<id of your own plan>","c:1:1").replaceAll("<id of another member's plan>","a:1:1")
+    return l.slice(0,l.lastIndexOf("}")+1).replaceAll("<id of your own plan>","c:1:1").replaceAll("<id of another member's plan>","a:1:1").replaceAll("<id of the plan>","b:1:1")
       .replaceAll("<exact id>",id).replaceAll("<member id>",()=>roster[n++].id).replaceAll('"team":"<short name>"',()=>`"team":"t${team++}"`)
   })
   const own=[...plans,{id:"c:1:1",actorId:"c",round:1,text:"plan c"}]
@@ -102,7 +102,7 @@ test("FR06: a divided debate runs end to end from whole-division ballots with di
     if(d.phase==="formation"){assert.deepEqual([d.quorum,d.maxTeams],[3,2]);return i===3?wire({type:"PASS"}):wire(division([names[i][0],"a","b"],[names[i][1],"c","d"]))}
     if(d.phase==="local")return d.round===1?wire({type:"PROPOSE",text:"plan "+m.id}):
       wire({type:"ac".includes(m.id)?"LEAD":"SUPPORT",proposalId:(i<2?"a":"c")+":1:1",reason:"checked"})
-    return d.representative===m.id?wire({type:"PASS",synthesisId:d.synthesis.id,approved:true}):wire({type:"PASS"})
+    return wire({type:"PASS",synthesisId:d.synthesis.id,approved:true})
   }})),"fixture")
   assert.deepEqual([r.decision,r.effectiveMode,r.fallbackReason],["consensus","subteams",null])
   assert.deepEqual(r.subTeams.map(t=>[t.name,...t.memberIDs]),[["api","a","b"],["ui","c","d"]])

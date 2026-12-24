@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { compareId } from "./ballot.ts"
+import { clip, compareId } from "./ballot.ts"
 import type { Actor } from "./ballot.ts"
 import { bounded as nonempty, exactKeys as keys, readDirective as directive } from "./signal.ts"
 
@@ -7,7 +7,7 @@ export type Break = {type:"BREAK"; team:string; focus:string; invites:string[]}
 /** A whole division of the roster. Members answer without seeing each other, so asking
  * them for matching fragments would almost never produce compatible teams. */
 export type Split = {type:"SPLIT"; teams:{team:string; focus:string; members:string[]}[]}
-type Global = {type:"PASS"; synthesisId:string; approved:boolean} | {type:"BROADCAST"; message:string}
+type Global = {type:"PASS"; synthesisId?:string; approved?:boolean; reason?:string} | {type:"BROADCAST"; message:string}
 export function readFormation(text:string,roster:readonly Actor[]):Break|Split|{type:"PASS"}|null {
   const known=(ids:unknown):ids is string[]=>Array.isArray(ids) && new Set(ids).size===ids.length && ids.every(id=>roster.some(m=>m.id===id))
   let x:ReturnType<typeof directive>=directive(text)
@@ -35,13 +35,17 @@ export function readFormation(text:string,roster:readonly Actor[]):Break|Split|{
 export function readGlobal(text:string,visibleId:string):Global|null {
   const x=directive(text)
   if(typeof x==="string") {
+    if(x==="PASS") return {type:"PASS"}
     const m=/^BROADCAST:(.+)$/.exec(x)
-    return m && nonempty(m[1],500)?{type:"BROADCAST",message:m[1].trim()}:null
+    return m && nonempty(m[1],1000)?{type:"BROADCAST",message:m[1].trim()}:null
   }
   if(!x) return null
-  if(x.type==="BROADCAST" && keys(x,["type","message"]) && nonempty(x.message,500)) return {type:"BROADCAST",message:x.message.trim()}
-  if(x.type==="PASS" && keys(x,["type","synthesisId","approved"]) && x.synthesisId===visibleId && typeof x.approved==="boolean")
-    return {type:"PASS",synthesisId:visibleId,approved:x.approved}
+  if(x.type==="BROADCAST" && keys(x,["type","message"]) && nonempty(x.message,1000)) return {type:"BROADCAST",message:x.message.trim()}
+  // A PASS that names no synthesis is a valid abstention: it never ratifies.
+  if(x.type==="PASS" && keys(x,["type"],["reason"])) return {type:"PASS"}
+  if(x.type==="PASS" && keys(x,["type","synthesisId","approved"],["reason"]) && x.synthesisId===visibleId && typeof x.approved==="boolean" &&
+    (x.reason===undefined || nonempty(x.reason,1000)))
+    return {type:"PASS",synthesisId:visibleId,approved:x.approved,...(x.reason===undefined?{}:{reason:x.reason.trim()})}
   return null
 }
 
@@ -95,6 +99,18 @@ function complete(teams:TeamPlan[],free:string[]):FormationResult {
   if(teams.some(t=>t.memberIDs.length<2)) return {ok:false,reason:"undersized_team"}
   for(const t of teams)t.memberIDs.sort(compareId)
   return {ok:true,teams}
+}
+
+export type TeamReport={id:string;name:string;focus:string;members:string[];approved:boolean
+  plan:{author:string;proposalId:string;text:string}|null;issues:{author:string;kind:string;text:string}[];notes:{author:string;text:string}[]}
+/** The document every member votes on and the caller receives: plain Markdown, built only
+ * from the teams' own words, in a fixed order. */
+export function synthesisText(teams:readonly TeamReport[]):string {
+  const list=(title:string,rows:string[])=>rows.length ? `\n\n${title}:\n${rows.map(r=>"- "+r).join("\n")}` : ""
+  return teams.map(t=>`## ${t.id}: ${t.name}\n\nFocus: ${t.focus}\nMembers: ${t.members.join(", ")}\n`+
+    (t.plan ? `Plan ${t.plan.proposalId} by ${t.plan.author}, ${t.approved?"approved by the team":"not approved by the team yet"}\n\n${t.plan.text}` : "This team has no plan.")+
+    list("Open issues",t.issues.map(i=>`${i.author} (${i.kind}): ${clip(i.text,400).replace(/\s+/g," ")}`))+
+    list("Notes for the other teams",t.notes.map(n=>`${n.author}: ${clip(n.text,400).replace(/\s+/g," ")}`))).join("\n\n")
 }
 
 /** Content-bound, immutable identity of the exact text shown to representatives. */

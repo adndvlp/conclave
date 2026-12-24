@@ -12,7 +12,7 @@ const v2={schemaVersion:2,requestId:"synthetic",requestedMode:"debate",effective
   recommendation:{participantId:"alpha",displayName:"Alpha",proposalId:"alpha:1:1",proposal:"write the deterministic deliberate_v2 fixture",confidence:"quorum"},
   rounds:{run:2},budget:{calls:4},error:null,failures:[],
   ballots:[{phase:"debate",round:2,eligible:["alpha","beta"],quorum:2,votes:[
-    {actorId:"alpha",kind:"own",proposalId:"alpha:1:1"},{actorId:"beta",kind:"external",proposalId:"alpha:1:1"}
+    {actorId:"alpha",kind:"own",proposalId:"alpha:1:1",reason:"tested"},{actorId:"beta",kind:"external",proposalId:"alpha:1:1",reason:"evidence"}
   ]}]}
 const envelope=v=>({structuredContent:v,content:[{type:"text",text:JSON.stringify(v)}]})
 

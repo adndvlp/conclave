@@ -84,7 +84,7 @@ test("T06: one ledger covers formation + flat fallback, all local teams + global
   await using("subteams",{maxCalls:14,parallel:1,reservedTokens:65536},async scope=>{
     const r=await split(bots,scope)
     assert.deepEqual([r.effectiveMode,r.stopReason,r.converged,r.recommendation.confidence],["subteams","budget_exhausted",false,"provisional"])
-    assert.deepEqual(JSON.parse(r.recommendation.proposal).map(t=>t.candidate.text),["logic plan","docs plan"])
+    assert.match(r.recommendation.proposal,/logic plan[^]+docs plan/)
     assert.deepEqual(scope.summary().phaseAttempts,{formation:4,local:6,global:4})
     assert.equal(scope.summary().peakConcurrency,1)
     assert.equal(r.uncoveredTeams.length,2)

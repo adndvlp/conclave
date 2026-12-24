@@ -26,7 +26,7 @@ ${PLAN}`
 
 const DECIDING=`This is round "round" of "plannedRounds". "visibleProposals" holds the current plan of each member and "thread" what has been said. Read the other plans before you decide: compare them on correctness, simplicity, risk and how well they answer the task, and back the best one even if it is not yours.
 
-Votes start from zero in every round, so vote again for a plan you still back. A plan wins when at least "quorum" members ratify it in the same round and at least one of them is not its author.
+Votes start from zero in every round, so vote again for a plan you still back. A plan wins when, in the same round, its author confirms it with LEAD, at least one other member backs it, and they are at least "quorum" members in total. If your plan is still the best one, confirm it: without your LEAD it cannot win.
 
 These directives are votes. Copy the plan's exact "id" into "proposalId" and give a concrete reason of at most 500 characters:
 
@@ -37,8 +37,8 @@ CONCLAVE_SIGNAL {"type":"ALIGN","proposalId":"<id of another member's plan>","re
 These directives are not votes:
 
 CONCLAVE_SIGNAL {"type":"PROPOSE","text":"<complete plan>"} replaces your plan with a better one, or with one that merges the best ideas of several members. The others can vote on it from the next round on.
-CONCLAVE_SIGNAL {"type":"CHALLENGE","reason":"<defect>"} a specific defect with the case in which it fails, never "needs more analysis"
-CONCLAVE_SIGNAL {"type":"BUILD","reason":"<missing piece>"} something worth adding to an existing plan
+CONCLAVE_SIGNAL {"type":"CHALLENGE","proposalId":"<id of the plan>","reason":"<defect>"} a specific defect with the case in which it fails, never "needs more analysis". Use it on your own plan to withdraw it. The caller will see every objection.
+CONCLAVE_SIGNAL {"type":"BUILD","proposalId":"<id of the plan>","reason":"<missing piece>"} something worth adding to that plan
 CONCLAVE_SIGNAL {"type":"SYNTHESIZE","reason":"<what to combine>"} which ideas belong together
 CONCLAVE_SIGNAL {"type":"PASS"} if you have nothing to add
 
@@ -61,15 +61,15 @@ CONCLAVE_SIGNAL {"type":"PASS"} to keep a single debate`,FORMAT].join("\n\n"),
   localDeciding:[ROLE,TEAM,DECIDING,FORMAT].join("\n\n"),
   global:[ROLE,`The sub-teams have worked in parallel and "synthesis" joins their plans. Read the whole text and look for what no single team could see: contradictions, duplicated or missing work, wrong assumptions about another team's part, and an order of steps that cannot work.
 
-If you find such a problem, or another team needs to know something, report it in at most 500 characters. The teams will review it before they decide again:
+If you find such a problem, or another team needs to know something, report it in at most 500 characters. The other teams will review it before they decide again:
 
 CONCLAVE_SIGNAL {"type":"BROADCAST","message":"<the problem and what should change>"}
 
-Otherwise answer with PASS. Only the member named in "representative" can approve for the team, and must copy the exact "id" of the synthesis:
+Otherwise vote on the synthesis as a whole and copy its exact "id". Your team approves it only if the author of its plan and at least "quorum" of its members vote for it:
 
-CONCLAVE_SIGNAL {"type":"PASS","synthesisId":"<exact id>","approved":true} if you are the representative and the synthesis is right
-CONCLAVE_SIGNAL {"type":"PASS","synthesisId":"<exact id>","approved":false} if you are the representative and do not approve it
-CONCLAVE_SIGNAL {"type":"PASS"} if you are not the representative`,FORMAT].join("\n\n"),
+CONCLAVE_SIGNAL {"type":"PASS","synthesisId":"<exact id>","approved":true} if it can be carried out as written
+CONCLAVE_SIGNAL {"type":"PASS","synthesisId":"<exact id>","approved":false,"reason":"<what is wrong>"} if it should not be approved
+CONCLAVE_SIGNAL {"type":"PASS"} if you cannot judge it; this approves nothing`,FORMAT].join("\n\n"),
 }
 export const THREAD_LIMIT=32*1024
 export const TRANSCRIPT_LIMIT=24000
