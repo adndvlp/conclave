@@ -1,0 +1,63 @@
+{
+  "name": "conclave-mcp-port",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=2 \"test/*.test.mjs\"",
+    "start": "node src/server.ts",
+    "check": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "format:check": "node scripts/format-check.mjs",
+    "lint": "npm run format:check && node scripts/lint.mjs",
+    "prepack": "npm run build",
+    "pack:check": "npm run build && node scripts/pack-check.mjs",
+    "live:check": "node scripts/live-check.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  },
+  "description": "Independent advisory multi-model deliberation server over MCP stdio",
+  "license": "MIT",
+  "bin": {
+    "conclave-mcp": "bin/conclave-mcp.mjs"
+  },
+  "files": [
+    "bin/conclave-mcp.mjs",
+    "dist/adapters/anthropic.js",
+    "dist/adapters/endpoint.js",
+    "dist/adapters/factory.js",
+    "dist/adapters/gemini.js",
+    "dist/adapters/http-json.js",
+    "dist/adapters/openai-compatible.js",
+    "dist/adapters/profile.js",
+    "dist/adapters/secret-origins.js",
+    "dist/config.js",
+    "dist/debate.js",
+    "dist/domain/ballot.js",
+    "dist/domain/signal.js",
+    "dist/domain/descriptor.js",
+    "dist/domain/teams.js",
+    "dist/engine/subteams.js",
+    "dist/host/opencode/handoff.js",
+    "dist/policy.js",
+    "dist/prompts.js",
+    "dist/schema.js",
+    "dist/server.js",
+    "dist/transport/errors.js",
+    "dist/transport/result-v2.js",
+    "examples/conclave.json",
+    "examples/opencode-v1.json",
+    "examples/opencode-v2.json",
+    "examples/providers-v2.json",
+    "examples/host-handoff/README.md"
+  ]
+}

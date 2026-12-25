@@ -1,0 +1,14 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "conclave": {
+      "type": "local",
+      "command": ["node", "/ruta/absoluta/conclave-mcp/src/server.ts"],
+      "environment": {
+        "CONCLAVE_CONFIG": "/ruta/absoluta/conclave.local.json",
+        "CONCLAVE_SECRET_ORIGINS": "{\"CONCLAVE_KEY_A\":\"https://YOUR_PROVIDER_A\",\"CONCLAVE_KEY_B\":\"https://YOUR_PROVIDER_B\"}"
+      },
+      "timeout": 360000
+    }
+  }
+}
