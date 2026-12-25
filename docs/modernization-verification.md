@@ -18,11 +18,11 @@ Una auditoría posterior al cierre encontró que la primera entrega pasaba sus p
 | [`335a570`](https://github.com/adndvlp/conclave/commit/335a57032ab5a546501e22f63b939e2834518593) | La ventana para confirmar el cambio de modelo empieza al recibir el resultado, no antes de deliberar |
 | [`a85f5b3`](https://github.com/adndvlp/conclave/commit/a85f5b3a932c9063f7afbd071a9e3abc734b18e3) | Comprobación optativa con los modelos del operador (`npm run live:check`) |
 
-La documentación (SDD, README y este informe) se actualizó en el commit siguiente a estos.
+La documentación (SDD, README y este informe) se actualizó en el commit siguiente a estos. Todo se integró en `main` con el merge [`0c75662`](https://github.com/adndvlp/conclave/commit/0c756624058907bf586370ba515268cdd0503612), sin fast-forward y con el mismo contenido que la rama probada.
 
 ### Qué se probó
 
-[Ejecución 51643871893](https://github.com/adndvlp/conclave/actions/runs/51643871893), sobre `a85f5b3`: todos los trabajos correctos, salvo un candidato omitido porque la última versión de OpenCode ya estaba en la lista. Los siete commits tienen su propia ejecución correcta.
+[Ejecución 51643871893](https://github.com/adndvlp/conclave/actions/runs/51643871893), sobre `a85f5b3`: todos los trabajos correctos, salvo un candidato omitido porque la última versión de OpenCode ya estaba en la lista. Los siete commits tienen su propia ejecución correcta, y también el [merge en `main`](https://github.com/adndvlp/conclave/actions/runs/51722017596).
 
 | Sistema (Node 24.24.0) | Paquete y pruebas | OpenCode 1.19.6 | OpenCode 2.6.4 y 2.6.7 |
 |---|---|---|---|
@@ -39,7 +39,7 @@ La documentación (SDD, README y este informe) se actualizó en el commit siguie
 - **Modelos reales (T16, AC6 parcial).** Requiere las claves del operador y su permiso de gasto. Es la prueba más importante que falta: solo ella dirá si los modelos siguen los prompts y si los subequipos se forman en la práctica. Se ejecuta con `npm run live:check -- --spend`; ver el [README](../conclave-mcp/README.md).
 - Costos, tiempos y límites de uso reales, y si varios modelos planean mejor que uno.
 - El cambio opcional de modelo en el host, fuera de OpenCode 2.6.7 en Linux.
-- La revisión semanal automática sigue inactiva mientras el workflow no esté en la rama predeterminada.
+- La revisión semanal automática. El workflow ya está en `main` y GitHub lo muestra activo, programado para los martes a las 13:21 UTC, pero al 25 de diciembre de 2026 aún no había tenido ninguna ejecución programada.
 
 ### Correcciones a la revisión 1
 
@@ -49,6 +49,7 @@ El resto del documento es el informe original y describe el commit `f642a63`. Es
 - **Consenso y ratificación global:** ahora hace falta el autor en la misma ronda, y votan la síntesis todos los integrantes, no un representante por equipo.
 - **«24 576 tokens de salida reservados»:** ese tope por defecto ya no existe. Los límites actuales están en el README y en la sección 11 del SDD.
 - **«T16 no ejecutado» como excepción aceptada:** ahora es un requisito pendiente, no una exclusión.
+- **«`main` intacta» y «la comprobación semanal no está activa»:** eran ciertas al cierre de la revisión 1. El trabajo ya está integrado en `main`, workflow incluido.
 
 ---
 
